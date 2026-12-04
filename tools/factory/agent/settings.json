@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite",
+      "Bash(uv run *)", "Bash(uv sync*)", "Bash(uv add *)", "Bash(uv lock*)",
+      "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)", "Bash(git grep*)",
+      "Bash(ls *)", "Bash(ls)", "Bash(cat *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)", "Bash(rg *)",
+      "Bash(mkdir *)", "Bash(python *)"
+    ],
+    "deny": [
+      "Bash(git push*)", "Bash(git commit*)", "Bash(git remote*)", "Bash(git config*)", "Bash(git reset*)",
+      "Bash(git checkout*)", "Bash(git rebase*)",
+      "Bash(curl*)", "Bash(wget*)", "Bash(sudo*)", "Bash(rm -rf*)",
+      "WebFetch", "WebSearch",
+      "Edit(.github/**)", "Write(.github/**)",
+      "Edit(tools/**)", "Write(tools/**)",
+      "Edit(**/AGENTS.md)", "Write(**/AGENTS.md)",
+      "Edit(/pyproject.toml)", "Write(/pyproject.toml)",
+      "Read(.git/config)"
+    ]
+  },
+  "env": {"DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"},
+  "includeCoAuthoredBy": false
+}

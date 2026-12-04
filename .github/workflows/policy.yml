@@ -1,0 +1,64 @@
+# The policy approver. It starts after CI and runs the workflow file from main (workflow_run), so a PR
+# cannot change it. Only this job holds the approver App key. POLICY_MODE (repo variable): observe | enforce.
+name: Policy approver
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  decide:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.7"
+      - run: uv sync --all-packages --frozen
+      - name: Compute the class of the PR head
+        id: policy
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh pr list --head "$HEAD_BRANCH" --state open --json number,headRefOid \
+                 -q ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number")
+          if [ -z "$pr" ]; then echo "No open PR at $HEAD_SHA (stale run)."; exit 0; fi
+          git fetch -q origin "$HEAD_SHA"
+          # Only the PR's code is analysed as data; nothing from the PR runs here.
+          uv run --no-sync sample-check policy --base origin/main --head "$HEAD_SHA" --format json > decision.json
+          cat decision.json
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "auto_merge=$(jq -r .auto_merge decision.json)" >> "$GITHUB_OUTPUT"
+          echo "class=$(jq -r .class decision.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@v2
+        if: steps.policy.outputs.pr != ''
+        id: app
+        with:
+          app-id: ${{ vars.APPROVER_APP_ID }}
+          private-key: ${{ secrets.APPROVER_PRIVATE_KEY }}
+      - name: Approve and enable auto-merge, or only report
+        if: steps.policy.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.policy.outputs.pr }}
+          CLASS: ${{ steps.policy.outputs.class }}
+          AUTO: ${{ steps.policy.outputs.auto_merge }}
+          MODE: ${{ vars.POLICY_MODE || 'observe' }}
+        run: |
+          reasons=$(jq -r '.reasons | map("- " + .) | join("\n")' decision.json)
+          if [ "$AUTO" != "true" ]; then
+            gh pr comment "$PR" --body "Policy: **$CLASS**, a person approves."$'\n\n'"$reasons"
+          elif [ "$MODE" = "observe" ]; then
+            gh pr comment "$PR" --body "Policy (observe mode): I **would approve** this PR as **$CLASS**. I did nothing."$'\n\n'"$reasons"
+          else
+            gh pr review "$PR" --approve --body "Policy: **$CLASS**, approved with no person."$'\n\n'"$reasons"
+            gh pr merge "$PR" --auto --squash
+          fi

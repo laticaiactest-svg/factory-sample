@@ -1,0 +1,164 @@
+"""The commands Jenkins runs.
+
+factory poll --starts starts.json             (job factory-poll; LINEAR_API_KEY, GH_TOKEN)
+factory run --ticket FSB-1 --mode new          (job factory-run; + CLAUDE_CODE_OAUTH_TOKEN)
+factory comment --pr 11 --body-file x.md       (the preview stage posts the screenshots link)
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from factory import config
+from factory.agent import AgentResult, docker_command, parse_result
+from factory.poll import Action, PrView, Ticket, plan
+from factory.state import PrState, render_state
+
+
+def free_slots(tickets: list[Ticket], pool: int = config.POOL_SIZE) -> int:
+    return max(0, pool - sum(1 for t in tickets if "factory-running" in t.labels))
+
+
+def day_usage(states: list[PrState], day: str) -> tuple[int, float]:
+    return sum(s.runs_on(day) for s in states), round(sum(s.cost_on(day) for s in states), 4)
+
+
+def apply_actions(actions: list[Action], linear, github, starts_file: Path, prs: dict[int, PrView]) -> None:
+    starts = []
+    for a in actions:
+        if a.kind == "label":
+            linear.relabel(a.ticket_id, a.add, a.remove)
+        elif a.kind == "comment":
+            linear.comment(a.ticket_id, a.text)
+        elif a.kind == "handover":
+            view = prs[a.pr]
+            view.state_comment.handed_over = True
+            if view.state_comment_id:
+                github.edit_comment(view.state_comment_id, render_state(view.state_comment))
+            linear.comment(a.ticket_id, a.text)
+        elif a.kind == "start":
+            starts.append(a.params)
+        print(f"{a.kind:8} {a.ticket} {a.reason} {sorted(a.add)} {sorted(a.remove)} {a.text[:60]!r}")
+    starts_file.write_text(json.dumps(starts))
+
+
+def cmd_poll(args) -> int:
+    from factory.github import GitHub
+    from factory.linear import Linear
+
+    linear, github = Linear(), GitHub()
+    tickets = linear.tickets()
+    writers = github.writers()
+    prs = {p["number"]: github.view(p, writers) for p in github.factory_prs()}
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    runs, cost = day_usage([v.state_comment for v in prs.values()], today)
+    print(f"tickets={len(tickets)} prs={len(prs)} runs_today={runs} cost_today=${cost:.2f}")
+    actions = plan(tickets, list(prs.values()), free_slots(tickets), runs_today=runs, cost_today=cost)
+    apply_actions(actions, linear, github, Path(args.starts), prs)
+    return 0
+
+
+def docker_agent(image: str, model: str, linear, ticket_key: str, timeout_s: int):
+    """Run the agent container; a watchdog kills it on `factory-stop` or at the timeout."""
+
+    def run_agent(work: Path, prompt: str) -> AgentResult:
+        name = f"factory-{ticket_key.lower()}-{int(time.time())}"
+        cmd = docker_command(
+            image=image, work=str(work), budget_usd=config.RUN_BUDGET_USD, model=model, name=name
+        )
+        stop = threading.Event()
+
+        def watchdog():
+            started = time.time()
+            while not stop.wait(30):
+                why = "timeout" if time.time() - started > timeout_s else None
+                if not why and "factory-stop" in linear.ticket(ticket_key).labels:
+                    why = "factory-stop"
+                if why:
+                    print(f"watchdog: {why}, killing {name}", flush=True)
+                    subprocess.run(["docker", "kill", name], check=False)
+                    return
+
+        threading.Thread(target=watchdog, daemon=True).start()
+        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True)
+        stop.set()
+        Path(os.environ.get("WORKSPACE", ".")).joinpath("agent-output.json").write_text(proc.stdout)
+        sys.stderr.write(proc.stderr[-4000:])
+        try:
+            return parse_result(proc.stdout)
+        except ValueError as e:
+            return AgentResult(status="failed", summary=f"{e} (exit {proc.returncode})")
+
+    return run_agent
+
+
+def uv_tests(work: Path, coverage_json: Path) -> bool:
+    proc = subprocess.run(
+        ["uv", "run", "--all-packages", "pytest", "--cov", "--cov-report", f"json:{coverage_json}"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+    )
+    print(proc.stdout[-3000:])
+    return proc.returncode == 0
+
+
+def cmd_run(args) -> int:
+    from factory.github import GitHub
+    from factory.linear import Linear
+    from factory.run import Deps, run
+
+    linear = Linear()
+    deps = Deps(
+        linear=linear,
+        github=GitHub(),
+        run_agent=docker_agent(args.image, args.model, linear, args.ticket, args.timeout),
+        run_tests=uv_tests,
+        clone_url=f"https://github.com/{config.REPO}.git",
+        push_token=os.environ["GH_TOKEN"],
+        workdir=Path(args.workdir),
+        build_url=os.environ.get("BUILD_URL", "local"),
+        now=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    outcome = run(args.ticket, args.mode, int(args.pr) if args.pr else None, deps)
+    print(json.dumps(outcome.__dict__))
+    Path(args.outcome).write_text(json.dumps(outcome.__dict__))
+    return 0 if outcome.status in ("pr_open", "pr_updated", "needs_info", "declined", "stopped") else 1
+
+
+def cmd_comment(args) -> int:
+    from factory.github import GitHub
+
+    GitHub().comment(int(args.pr), Path(args.body_file).read_text())
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="factory")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    poll = sub.add_parser("poll")
+    poll.add_argument("--starts", default="starts.json")
+    r = sub.add_parser("run")
+    r.add_argument("--ticket", required=True)
+    r.add_argument("--mode", choices=["new", "rework"], required=True)
+    r.add_argument("--pr", default="")
+    r.add_argument("--image", default="factory-agent:local")
+    r.add_argument("--model", default="sonnet")
+    r.add_argument("--workdir", default="work/repo")
+    r.add_argument("--outcome", default="outcome.json")
+    r.add_argument("--timeout", type=int, default=50 * 60)
+    c = sub.add_parser("comment")
+    c.add_argument("--pr", required=True)
+    c.add_argument("--body-file", required=True)
+    args = p.parse_args(argv)
+    return {"poll": cmd_poll, "run": cmd_run, "comment": cmd_comment}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

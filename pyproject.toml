@@ -1,0 +1,37 @@
+[project]
+name = "factory-sample"
+version = "0.1.0"
+description = "A tiny monorepo for the software factory prototype"
+requires-python = ">=3.13"
+
+[tool.uv.workspace]
+members = ["apps/notes-api", "libs/common", "tools/check", "tools/factory"]
+
+[tool.uv.sources]
+common = { workspace = true }
+check = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "httpx>=0.28",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+addopts = "-q --import-mode=importlib"
+testpaths = ["apps/notes-api/tests", "libs/common/tests", "tools/check/tests", "tools/factory/tests"]
+norecursedirs = ["e2e"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]  # the formatter owns line length
+
+[tool.coverage.run]
+relative_files = true
+source = ["apps/notes-api/src", "libs/common/src", "tools/check/src", "tools/factory/src"]

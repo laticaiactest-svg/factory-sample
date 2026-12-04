@@ -1,0 +1,78 @@
+import json
+
+from factory.cli import apply_actions, day_usage, free_slots
+from factory.poll import Action, Ticket
+from factory.state import PrState
+
+
+class Rec:
+    def __init__(self):
+        self.calls = []
+
+    def relabel(self, i, add, remove):
+        self.calls.append(("relabel", i, sorted(add), sorted(remove)))
+
+    def comment(self, *a):
+        self.calls.append(("comment", *a))
+
+    def edit_comment(self, *a):
+        self.calls.append(("edit", *a))
+
+
+def test_apply_writes_starts_to_a_file_and_calls_linear(tmp_path):
+    lin, gh = Rec(), Rec()
+    actions = [
+        Action("label", "FSB-1", "id1", add={"factory-running"}, remove={"factory"}),
+        Action("start", "FSB-1", "id1", params={"TICKET": "FSB-1", "MODE": "new", "PR": ""}),
+        Action("comment", "FSB-2", "id2", text="Not ready"),
+    ]
+    out = tmp_path / "starts.json"
+    apply_actions(actions, lin, gh, out, prs={})
+    assert json.loads(out.read_text()) == [{"TICKET": "FSB-1", "MODE": "new", "PR": ""}]
+    assert ("relabel", "id1", ["factory-running"], ["factory"]) in lin.calls
+    assert ("comment", "id2", "Not ready") in lin.calls
+
+
+def test_apply_handover_marks_the_state(tmp_path):
+    from factory.poll import PrView
+
+    view = PrView(
+        number=7,
+        ticket="FSB-2",
+        branch="b",
+        head_sha="s",
+        state="open",
+        merged=False,
+        mergeable=True,
+        failed_checks=[],
+        pending_checks=False,
+        reviews=[],
+        approved=False,
+        human_commit=True,
+        state_comment=PrState(ticket="FSB-2"),
+        state_comment_id=99,
+    )
+    lin, gh = Rec(), Rec()
+    apply_actions(
+        [Action("handover", "FSB-2", "id2", pr=7, text="Handed over")],
+        lin,
+        gh,
+        tmp_path / "s.json",
+        prs={7: view},
+    )
+    edit = next(c for c in gh.calls if c[0] == "edit")
+    assert edit[1] == 99 and '"handed_over": true' in edit[2]
+    assert ("comment", "id2", "Handed over") in lin.calls
+
+
+def test_free_slots_counts_running_tickets():
+    t = [Ticket("a", "FSB-1", "", "", {"factory-running"}), Ticket("b", "FSB-2", "", "", {"factory-review"})]
+    assert free_slots(t, pool=2) == 1
+
+
+def test_day_usage_sums_runs_from_pr_states():
+    s1, s2 = PrState(ticket="A"), PrState(ticket="B")
+    s1.add_run(mode="new", cost=2.0, build="", at="2026-12-03T01:00:00Z")
+    s2.add_run(mode="new", cost=3.0, build="", at="2026-12-03T09:00:00Z")
+    s2.add_run(mode="new", cost=9.0, build="", at="2026-12-02T09:00:00Z")
+    assert day_usage([s1, s2], "2026-12-03") == (2, 5.0)
