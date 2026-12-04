@@ -61,3 +61,23 @@ def test_list_without_title_returns_all_notes():
 def test_filter_trims_spaces_around_title():
     titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": " milk "}).json()]
     assert titles == ["Buy milk"]
+
+
+def test_delete_note_removes_it():
+    c = client()
+    c.post("/api/notes", json={"title": "A"})
+    response = c.delete("/api/notes/1")
+    assert response.status_code == 204
+    assert c.get("/api/notes").json() == []
+
+
+def test_delete_missing_note_is_404():
+    assert client().delete("/api/notes/9").status_code == 404
+
+
+def test_ids_are_not_reused_after_delete():
+    c = client()
+    c.post("/api/notes", json={"title": "A"})
+    c.post("/api/notes", json={"title": "B"})
+    c.delete("/api/notes/1")
+    assert c.post("/api/notes", json={"title": "C"}).json()["id"] == 3

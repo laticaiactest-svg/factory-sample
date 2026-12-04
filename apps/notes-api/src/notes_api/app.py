@@ -16,6 +16,7 @@ class NoteIn(BaseModel):
 def create_app() -> FastAPI:
     app = FastAPI(title="Notes")
     notes: list[dict] = []
+    last_id = 0
 
     @app.get("/api/notes")
     def list_notes(title: str | None = None) -> list[dict]:
@@ -30,12 +31,22 @@ def create_app() -> FastAPI:
 
     @app.post("/api/notes")
     def create_note(note: NoteIn) -> dict:
+        nonlocal last_id
         title = note.title.strip()
         if not title:
             raise HTTPException(status_code=422, detail="title must not be empty")
-        created = {"id": len(notes) + 1, "title": title, "slug": slugify(title), "body": note.body}
+        last_id += 1
+        created = {"id": last_id, "title": title, "slug": slugify(title), "body": note.body}
         notes.append(created)
         return created
+
+    @app.delete("/api/notes/{note_id}", status_code=204)
+    def delete_note(note_id: int) -> None:
+        for i, n in enumerate(notes):
+            if n["id"] == note_id:
+                del notes[i]
+                return
+        raise HTTPException(status_code=404, detail="note not found")
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
