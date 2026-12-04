@@ -50,3 +50,22 @@ uv run ruff check . && uv run ruff format --check .
 | Open PRs that wait for a person (WIP) | 5 |
 | Rework rounds per PR | review 3, CI 2, conflict 2 |
 | Cost per run / per ticket / per day | $15 / $40 / $150 and 20 runs |
+
+## Building blocks, risk points and how far the prototype proves them (2026-12-03)
+
+| # | Block | Risk point | Proved so far | Proved by the live scenarios |
+|---|---|---|---|---|
+| 1 | Trigger (poll Linear) | Label lock races, Linear key, polling cost | `plan()` unit tests: ready/needs-info/declined, WIP, slots, daily cap, stop | 1, 6 |
+| 2 | Run on a Jenkins VM | Docker on agents, own pool, no `latica` executor taken | Jenkins tests + smoke test (templates load, Jenkinsfiles lint) | 1 |
+| 3 | Agent (`claude -p` in Docker) | Headless login, `dontAsk` deny rules, JSON result, cost | Image builds; CLI accepts every flag; unauthenticated run gives a clean `failed` | 1, 7, 8 |
+| 4 | Gate (rules + tests outside the agent) | Guarded paths, weakened tests, scope, coverage, secrets | 25 rule/policy tests; run tests refuse `.github/` edits and red tests | 4 |
+| 5 | Keys | Token leaks to agent code | Clone without a token, push with a one-time header; the gate's tests run in a keyless container (test) | 7 |
+| 6 | GitHub write and CI | App permissions, required checks | CI green on main; branch protection (2 checks, 1 approval, stale approvals dismissed) | 1 |
+| 7 | Policy approver | R0 merge with no human; never for a person's PR | Policy tests; workflow from `main` via `workflow_run`; observe mode on | 5 |
+| 8 | Preview | VPN-only URLs, UI evidence | `preview.sh` ran locally: app + Playwright, screenshot produced | 1 (UI ticket) |
+| 9 | Feedback loops | Request changes, red CI, conflict, handover, loops on own comments | `plan()` and `run()` tests: rework, round limits, writers only, merge commit, handover | 2, 3 |
+| 10 | Limits and audit | Runaway cost, no trail | `--max-budget-usd`, ticket and day caps, watchdog for `factory-stop`, `Factory-Run` trailer | 8 |
+
+Open risks the prototype does not cover yet: network egress allowlist for the agent container (today only
+Claude Code deny rules); the decision model in the ready check (structural check only); LLM reviewers;
+whether an App approval counts as a code owner review (D2: code owner review is off here).
