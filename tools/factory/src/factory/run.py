@@ -23,7 +23,8 @@ from factory.ready import check_ready
 from factory.state import PrState, render_state
 
 BOT_NAME = "factory-sample-bot[bot]"
-BOT_EMAIL = "factory-sample-bot[bot]@users.noreply.github.com"
+# GitHub links a commit to the bot account by this address (bot user 364626388, App 6050968).
+BOT_EMAIL = "364626388+factory-sample-bot[bot]@users.noreply.github.com"
 
 
 @dataclass
