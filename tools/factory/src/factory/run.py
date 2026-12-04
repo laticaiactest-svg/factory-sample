@@ -19,6 +19,7 @@ from check.rules import run_rules
 from factory import config
 from factory.agent import AgentResult, build_prompt
 from factory.poll import _signal
+from factory.progress import Progress
 from factory.ready import check_ready
 from factory.state import PrState, render_state
 
@@ -78,6 +79,20 @@ def run(ticket_key: str, mode: str, pr_number: int | None, deps: Deps) -> Outcom
     if "factory-stop" in t.labels:
         _finish(deps, t, set(), "Stopped: the ticket has `factory-stop`.")
         return Outcome("stopped")
+    progress = Progress(deps.linear, t.id, _run_label(deps.build_url), deps.build_url, mode)
+    progress.stage("started", "done")
+    try:
+        return _run(t, ticket_key, mode, pr_number, deps, progress)
+    finally:
+        progress.close()
+
+
+def _run_label(build_url: str) -> str:
+    number = build_url.rstrip("/").rsplit("/", 1)[-1]
+    return f"run #{number}" if number.isdigit() else "run"
+
+
+def _run(t, ticket_key: str, mode: str, pr_number: int | None, deps: Deps, progress: Progress) -> Outcome:
     ready = check_ready(t.description, None)
     unit = ready.unit or ""
 
@@ -105,8 +120,18 @@ def run(ticket_key: str, mode: str, pr_number: int | None, deps: Deps) -> Outcom
     base = _git(work, "merge-base", "HEAD", "origin/main").stdout.strip()
 
     prompt = build_prompt(ticket_key, t.title, t.description, unit, feedback)
-    result = deps.run_agent(work, prompt)
+    progress.stage("agent", "running")
+    result = deps.run_agent(work, prompt, progress)
     cost = result.cost
+    reasons = {
+        "needs_info": "it needs an answer",
+        "needs_reason": "it needs an answer",
+        "declined": "it declined",
+    }
+    if result.status == "done":
+        progress.stage("agent", "done")
+    else:
+        progress.stage("agent", "failed", reasons.get(result.status, "it failed"))
 
     if result.status in ("needs_info", "needs_reason"):
         _finish(
@@ -124,11 +149,12 @@ def run(ticket_key: str, mode: str, pr_number: int | None, deps: Deps) -> Outcom
         return Outcome("failed", result.summary, cost=cost)
 
     # The gate: our own checks, outside the container. We do not trust the agent's report.
+    progress.stage("checks", "running")
     if _git(work, "diff", "--name-only", "--diff-filter=U").stdout.strip() or _has_markers(work):
-        return _refuse(deps, t, "Merge conflict markers are still in the files.", cost)
+        return _refuse(deps, t, "Merge conflict markers are still in the files.", cost, progress)
     _git(work, "add", "-A")
     if not _git(work, "diff", "--cached", "--name-only").stdout.strip() and mode == "new":
-        return _refuse(deps, t, "The agent changed no file.", cost)
+        return _refuse(deps, t, "The agent changed no file.", cost, progress)
     trailer = f"\n\nTicket: {ticket_key}\nFactory-Run: {deps.build_url}"
     title = result.pr_title or t.title
     message = (f"{ticket_key}: {title}" if mode == "new" else f"{ticket_key}: rework ({signal})") + trailer
@@ -138,17 +164,19 @@ def run(ticket_key: str, mode: str, pr_number: int | None, deps: Deps) -> Outcom
     rules = run_rules(read_diff(work, base, "HEAD"), unit=unit)
     if rules.blocked:
         listed = "\n".join(f"- {f.rule} `{f.path}`: {f.message}" for f in rules.findings)
-        return _refuse(deps, t, f"The gate found:\n{listed}", cost)
+        return _refuse(deps, t, f"The gate found:\n{listed}", cost, progress)
     if not deps.run_tests(work, coverage):
-        return _refuse(deps, t, "The tests fail outside the container.", cost)
+        return _refuse(deps, t, "The tests fail outside the container.", cost, progress)
     rules = run_rules(read_diff(work, base, "HEAD"), unit=unit, coverage_file=coverage)
     if rules.blocked:
         listed = "\n".join(f"- {f.rule} `{f.path}`: {f.message}" for f in rules.findings)
-        return _refuse(deps, t, f"The gate found:\n{listed}", cost)
+        return _refuse(deps, t, f"The gate found:\n{listed}", cost, progress)
 
+    progress.stage("checks", "done")
     decision = risk_class(Change(paths=rules.facts["paths"], authors=[BOT_NAME], facts=rules.facts))
     _push(deps, work, branch)
     sha = _git(work, "rev-parse", "--short", "HEAD").stdout.strip()
+    progress.stage("pushed", "done")
 
     if mode == "new":
         body = (
@@ -216,7 +244,11 @@ def _has_markers(work: Path) -> bool:
     return bool(out.strip())
 
 
-def _refuse(deps: Deps, t, why: str, cost: float) -> Outcome:
+def _refuse(deps: Deps, t, why: str, cost: float, progress: Progress) -> Outcome:
+    lines = [ln.lstrip("- ") for ln in why.splitlines() if ln.strip()]
+    progress.stage(
+        "checks", "failed", lines[1] if len(lines) > 1 else lines[0]
+    )  # the first finding, not the header
     _finish(
         deps,
         t,

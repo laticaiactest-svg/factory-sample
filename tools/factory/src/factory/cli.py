@@ -8,6 +8,7 @@ factory comment --pr 11 --body-file x.md       (the preview stage posts the scre
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -16,8 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from factory import config
-from factory.agent import AgentResult, docker_command, parse_result, tests_command
+from factory.agent import AgentResult, docker_command, parse_result, stream_lines, tests_command
 from factory.poll import Action, PrView, Ticket, plan
+from factory.progress import watch_file
 from factory.state import PrState, render_state
 
 
@@ -73,10 +75,18 @@ def cmd_poll(args) -> int:
 def docker_agent(image: str, model: str, linear, ticket_key: str, timeout_s: int):
     """Run the agent container; a watchdog kills it on `factory-stop` or at the timeout."""
 
-    def run_agent(work: Path, prompt: str) -> AgentResult:
+    def run_agent(work: Path, prompt: str, progress=None) -> AgentResult:
         name = f"factory-{ticket_key.lower()}-{int(time.time())}"
+        progress_dir = work.parent / f"{work.name}-progress"  # outside the work tree: never committed
+        shutil.rmtree(progress_dir, ignore_errors=True)
+        progress_dir.mkdir(parents=True)
         cmd = docker_command(
-            image=image, work=str(work), budget_usd=config.RUN_BUDGET_USD, model=model, name=name
+            image=image,
+            work=str(work),
+            budget_usd=config.RUN_BUDGET_USD,
+            model=model,
+            name=name,
+            progress_dir=str(progress_dir),
         )
         stop = threading.Event()
 
@@ -92,14 +102,24 @@ def docker_agent(image: str, model: str, linear, ticket_key: str, timeout_s: int
                     return
 
         threading.Thread(target=watchdog, daemon=True).start()
-        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True)
+        watcher = None
+        if progress is not None:
+            watcher = threading.Thread(
+                target=watch_file,
+                args=(progress_dir / "checklist.md", progress.on_checklist, stop),
+                daemon=True,
+            )
+            watcher.start()
+        stdout, rc = stream_lines(cmd, prompt, progress.on_event if progress else (lambda line: None))
         stop.set()
-        Path(os.environ.get("WORKSPACE", ".")).joinpath("agent-output.json").write_text(proc.stdout)
-        sys.stderr.write(proc.stderr[-4000:])
+        if watcher:
+            watcher.join(timeout=5)
+        # The full event stream is the run's audit trail (archived by Jenkins as agent-output.json).
+        Path(os.environ.get("WORKSPACE", ".")).joinpath("agent-output.json").write_text(stdout)
         try:
-            return parse_result(proc.stdout)
+            return parse_result(stdout)
         except ValueError as e:
-            return AgentResult(status="failed", summary=f"{e} (exit {proc.returncode})")
+            return AgentResult(status="failed", summary=f"{e} (exit {rc})")
 
     return run_agent
 

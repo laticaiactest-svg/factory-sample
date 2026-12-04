@@ -42,6 +42,7 @@ class FakeLinear:
     def __init__(self, ticket):
         self.t = ticket
         self.comments: list[str] = []
+        self.updated: dict[str, str] = {}
 
     def ticket(self, key):
         return self.t
@@ -51,6 +52,10 @@ class FakeLinear:
 
     def comment(self, issue_id, body):
         self.comments.append(body)
+        return f"c{len(self.comments)}"
+
+    def update_comment(self, comment_id, body):
+        self.updated[comment_id] = body
 
 
 class FakeGitHub:
@@ -143,7 +148,7 @@ def ticket(labels=("factory-running",)):
     return Ticket(id="id1", key="FLA-1", title="Count notes", description=READY, labels=set(labels))
 
 
-def agent_adds_code(work: Path, prompt: str) -> AgentResult:
+def agent_adds_code(work: Path, prompt: str, on_event=None) -> AgentResult:
     (work / "apps/notes-api/src/notes_api/app.py").write_text(
         "def count(n):\n    return len(n)\n\n\ndef two():\n    return 2\n"
     )
@@ -174,7 +179,7 @@ def test_new_run_pushes_a_branch_and_opens_a_pr(tmp_path, origin):
 def test_the_token_never_lands_in_the_agents_copy(tmp_path, origin):
     seen = {}
 
-    def agent(work, prompt):
+    def agent(work, prompt, on_event=None):
         seen["config"] = (work / ".git/config").read_text()
         return agent_adds_code(work, prompt)
 
@@ -183,7 +188,7 @@ def test_the_token_never_lands_in_the_agents_copy(tmp_path, origin):
 
 
 def test_the_gate_refuses_a_guarded_path(tmp_path, origin):
-    def agent(work, prompt):
+    def agent(work, prompt, on_event=None):
         (work / ".github/workflows").mkdir(parents=True)
         (work / ".github/workflows/ci.yml").write_text("on: push\n")
         return AgentResult(status="done", summary="x", cost=1.0, pr_title="t", pr_body="b")
@@ -202,7 +207,7 @@ def test_red_tests_refuse(tmp_path, origin):
 
 
 def test_needs_info_asks_the_author(tmp_path, origin):
-    def agent(work, prompt):
+    def agent(work, prompt, on_event=None):
         return AgentResult(
             status="needs_info", summary="?", question="Count all notes or only today's?", cost=0.4
         )
@@ -216,7 +221,7 @@ def test_needs_info_asks_the_author(tmp_path, origin):
 def test_stop_label_aborts_before_the_agent(tmp_path, origin):
     called = []
     deps = make_deps(
-        tmp_path, origin, ticket(("factory-running", "factory-stop")), lambda w, p: called.append(1)
+        tmp_path, origin, ticket(("factory-running", "factory-stop")), lambda w, p, e=None: called.append(1)
     )
     assert run("FLA-1", "new", None, deps).status == "stopped"
     assert called == []
@@ -245,7 +250,7 @@ def test_rework_answers_comments_from_writers_only(tmp_path, origin):
     )
     prompts = []
 
-    def agent(work, prompt):
+    def agent(work, prompt, on_event=None):
         prompts.append(prompt)
         (work / "apps/notes-api/src/notes_api/app.py").write_text(
             "def count(n):\n    return len(n)\n\n\ndef two():\n    return 2\n\n\ndef count_notes(n):\n    return len(n)\n"
@@ -306,7 +311,7 @@ def test_a_review_without_inline_comments_still_reaches_the_agent(tmp_path, orig
     )
     prompts = []
 
-    def agent(work, prompt):
+    def agent(work, prompt, on_event=None):
         prompts.append(prompt)
         (work / "apps/notes-api/src/notes_api/app.py").write_text(
             "def count(n):\n    return len(n)\n\n\ndef two():\n    return 2\n"
@@ -328,3 +333,42 @@ def test_a_review_without_inline_comments_still_reaches_the_agent(tmp_path, orig
     assert "Trim spaces in the title filter" in prompts[0]
     assert gh.replies == []  # a review's own text has no thread to reply into
     assert any("@andrey" in body and "Fixed in" in body for _, body in gh.comments)
+
+
+def test_the_progress_comment_ends_with_every_stage_checked(tmp_path, origin):
+    deps = make_deps(tmp_path, origin, ticket(), agent_adds_code)
+    run("FLA-1", "new", None, deps)
+    progress = list(deps.linear.updated.values())[-1]
+    assert "run #5" in progress
+    for label in (
+        "Run started",
+        "Agent: plan and code",
+        "Checks outside the agent: rules and tests",
+        "Branch pushed, PR opened",
+    ):
+        assert f"- [x] {label}" in progress
+    assert deps.linear.comments[-1].startswith("PR opened")  # the final comment still comes last
+
+
+def test_a_gate_refusal_shows_in_the_progress_comment(tmp_path, origin):
+    def agent(work, prompt, on_event=None):
+        (work / ".github/workflows").mkdir(parents=True)
+        (work / ".github/workflows/ci.yml").write_text("on: push\n")
+        return AgentResult(status="done", summary="x", cost=1.0, pr_title="t", pr_body="b")
+
+    deps = make_deps(tmp_path, origin, ticket(), agent)
+    run("FLA-1", "new", None, deps)
+    progress = list(deps.linear.updated.values())[-1]
+    assert "❌ Checks outside the agent: rules and tests — FAC-001" in progress
+    assert "- [ ] Branch pushed, PR opened" in progress
+
+
+def test_the_agent_gets_the_progress_callback(tmp_path, origin):
+    seen = {}
+
+    def agent(work, prompt, on_event=None):
+        seen["cb"] = on_event
+        return agent_adds_code(work, prompt)
+
+    run("FLA-1", "new", None, make_deps(tmp_path, origin, ticket(), agent))
+    assert callable(seen["cb"].on_checklist) and callable(seen["cb"].on_event)

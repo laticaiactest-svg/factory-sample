@@ -73,8 +73,15 @@ class Linear:
                 {"i": issue_id, "l": ids[name]},
             )
 
-    def comment(self, issue_id: str, body: str) -> None:
-        self.query(
-            "mutation($i: String!, $b: String!) { commentCreate(input: {issueId: $i, body: $b}) { success } }",
+    def comment(self, issue_id: str, body: str) -> str:
+        data = self.query(
+            "mutation($i: String!, $b: String!) { commentCreate(input: {issueId: $i, body: $b}) { comment { id } } }",
             {"i": issue_id, "b": body},
+        )
+        return data["commentCreate"]["comment"]["id"]
+
+    def update_comment(self, comment_id: str, body: str) -> None:
+        self.query(
+            "mutation($i: String!, $b: String!) { commentUpdate(id: $i, input: {body: $b}) { success } }",
+            {"i": comment_id, "b": body},
         )

@@ -5,6 +5,9 @@ The container gets the repo copy and the model token, nothing else: no GitHub ke
 
 import json
 import re
+import subprocess
+import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,7 +76,9 @@ def build_prompt(ticket_key: str, title: str, description: str, unit: str, feedb
     return "\n".join(parts)
 
 
-def docker_command(image: str, work: str, budget_usd: float, model: str, name: str = "") -> list[str]:
+def docker_command(
+    image: str, work: str, budget_usd: float, model: str, name: str = "", progress_dir: str = ""
+) -> list[str]:
     """The prompt goes to stdin (`claude -p` reads it there), so no shell ever sees ticket text."""
     return [
         "docker",
@@ -86,6 +91,9 @@ def docker_command(image: str, work: str, budget_usd: float, model: str, name: s
         f"{work}:/work",
         "-w",
         "/work",
+        *(
+            ["-v", f"{progress_dir}:/progress"] if progress_dir else []
+        ),  # the checklist, outside the work tree
         # By name only: docker copies the value from our environment, so it never shows in `ps`.
         "-e",
         "CLAUDE_CODE_OAUTH_TOKEN",
@@ -94,6 +102,9 @@ def docker_command(image: str, work: str, budget_usd: float, model: str, name: s
         image,
         "claude",
         "-p",
+        *(
+            ["--add-dir", "/progress"] if progress_dir else []
+        ),  # claude writes only in /work and added folders
         "--append-system-prompt-file",
         "/agent/PLAYBOOK.md",
         "--settings",
@@ -103,7 +114,8 @@ def docker_command(image: str, work: str, budget_usd: float, model: str, name: s
         "--permission-mode",
         "dontAsk",
         "--output-format",
-        "json",
+        "stream-json",  # one event per line, read live for the progress comment
+        "--verbose",  # claude -p needs it for stream-json
         "--max-budget-usd",
         f"{budget_usd:g}",
         "--model",
@@ -122,6 +134,29 @@ def tests_command(image: str, work: str, coverage_name: str) -> list[str]:
         image,
         "uv", "run", "--all-packages", "pytest", "--cov", "--cov-report", f"json:/work/{coverage_name}",
     ]  # fmt: skip
+
+
+def stream_lines(cmd: list[str], stdin_text: str, on_line) -> tuple[str, int]:
+    """Run cmd, feed stdin_text, and hand every stdout line to on_line while the process runs."""
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    errors: list[str] = []
+    drain = threading.Thread(
+        target=lambda: errors.extend(proc.stderr), daemon=True
+    )  # a full stderr pipe would block
+    drain.start()
+    proc.stdin.write(stdin_text)
+    proc.stdin.close()
+    lines = []
+    for line in proc.stdout:
+        line = line.rstrip("\n")
+        lines.append(line)
+        on_line(line)
+    rc = proc.wait()
+    drain.join(timeout=5)
+    sys.stderr.write("".join(errors)[-4000:])
+    return "\n".join(lines), rc
 
 
 def parse_result(stdout: str) -> AgentResult:

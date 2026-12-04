@@ -8,7 +8,9 @@ The orchestrator commits, pushes and opens the PR; you only change files in /wor
 1. Change files only inside the ticket's unit. Never change `.github/`, `tools/`, any `AGENTS.md` or the root
    `pyproject.toml`. The gate refuses such a diff, and the run fails.
 2. Never delete or weaken a test. Never remove an `assert`. The gate counts them.
-3. Work test-first: write one test per acceptance criterion, run it and see it fail, then write the code.
+3. Start by writing your plan to `/progress/checklist.md` as a Markdown checklist (`- [ ] ...`), one item per
+   acceptance criterion plus "run the suite and ruff". Tick items (`- [x] ...`) as you finish them: the factory
+   copies the file to the ticket as live progress. Never write secrets or file contents there. Then work test-first: write one test per acceptance criterion, run it and see it fail, then write the code.
 4. Run the whole suite before you finish: `uv run --all-packages pytest`. All tests must pass.
 5. Run `uv run ruff check .` and `uv run ruff format .` and fix what they report in your files.
 6. Keep the diff small (at most 400 changed lines). Tests must cover at least 80% of the changed lines.

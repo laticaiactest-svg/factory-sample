@@ -94,3 +94,51 @@ def test_tests_run_in_a_container_without_any_key():
     assert "-e" not in cmd  # no environment passes in: the agent's test code never sees a token
     assert "-v /w/repo:/work" in joined
     assert "--cov-report json:/work/coverage.json" in joined
+
+
+def test_the_agent_streams_its_events():
+    cmd = docker_command(image="i", work="/w", budget_usd=1, model="sonnet")
+    assert cmd[cmd.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in cmd  # claude -p needs it for stream-json
+
+
+def test_parse_result_reads_the_last_event_of_a_stream():
+    stream = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init"}),
+            json.dumps({"type": "assistant", "message": {"content": []}}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "total_cost_usd": 0.4,
+                    "structured_output": {"status": "done", "summary": "ok", "replies": []},
+                }
+            ),
+        ]
+    )
+    assert parse_result(stream).status == "done"
+
+
+def test_stream_lines_hands_each_line_over_while_the_process_runs():
+    import sys
+
+    from factory.agent import stream_lines
+
+    seen = []
+    code = "import sys\nfor i in range(3): print(f'line {i}', flush=True)\nprint(sys.stdin.read().upper())"
+    out, rc = stream_lines([sys.executable, "-c", code], "hello", seen.append)
+    assert rc == 0
+    assert seen[:3] == ["line 0", "line 1", "line 2"]
+    assert out.splitlines()[-1] == "HELLO"
+
+
+def test_the_agent_gets_a_progress_folder_outside_the_work_tree():
+    cmd = docker_command(image="i", work="/w/repo", budget_usd=1, model="sonnet", progress_dir="/w/progress")
+    assert "-v" in cmd and "/w/progress:/progress" in cmd
+
+
+def test_the_agent_may_write_its_checklist_outside_the_work_tree():
+    cmd = docker_command(image="i", work="/w/repo", budget_usd=1, model="sonnet", progress_dir="/w/progress")
+    assert (
+        cmd[cmd.index("--add-dir") + 1] == "/progress"
+    )  # claude writes only in its folder and added folders
