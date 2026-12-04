@@ -277,3 +277,54 @@ def test_rework_answers_comments_from_writers_only(tmp_path, origin):
 
 def test_state_comment_round_trip_helper():
     assert render_state(PrState(ticket="FLA-1")).startswith("<!-- factory-state -->")
+
+
+def test_a_review_without_inline_comments_still_reaches_the_agent(tmp_path, origin):
+    run("FLA-1", "new", None, make_deps(tmp_path, origin, ticket(), agent_adds_code))
+    review = {
+        "id": 31,
+        "state": "CHANGES_REQUESTED",
+        "user": "andrey",
+        "commit_id": "x",
+        "body": "Trim spaces in the title filter",
+    }
+    view = PrView(
+        number=11,
+        ticket="FLA-1",
+        branch="factory/fla-1-count-notes",
+        head_sha="x",
+        state="open",
+        merged=False,
+        mergeable=True,
+        failed_checks=[],
+        pending_checks=False,
+        reviews=[review],
+        approved=False,
+        human_commit=False,
+        state_comment=PrState(ticket="FLA-1"),
+        state_comment_id=600,
+    )
+    prompts = []
+
+    def agent(work, prompt):
+        prompts.append(prompt)
+        (work / "apps/notes-api/src/notes_api/app.py").write_text(
+            "def count(n):\n    return len(n)\n\n\ndef two():\n    return 2\n"
+        )
+        return AgentResult(
+            status="done",
+            summary="Trimmed",
+            cost=1.0,
+            replies=[{"id": 31, "result": "fixed", "text": "The filter trims spaces now."}],
+        )
+
+    class NoInline(FakeGitHub):
+        def review_comments(self, number):
+            return []
+
+    gh = NoInline(view=view)
+    deps = make_deps(tmp_path / "again", origin, ticket(("factory-running", "factory-rework")), agent, gh=gh)
+    assert run("FLA-1", "rework", 11, deps).status == "pr_updated"
+    assert "Trim spaces in the title filter" in prompts[0]
+    assert gh.replies == []  # a review's own text has no thread to reply into
+    assert any("@andrey" in body and "Fixed in" in body for _, body in gh.comments)

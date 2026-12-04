@@ -104,3 +104,16 @@ def test_linear_node_to_ticket():
     }
     t = ticket_from_node(node)
     assert t.key == "FLA-2" and t.description == "" and t.labels == {"factory", "bug"}
+
+
+def test_review_text_is_kept():
+    reviews = [
+        {
+            "id": 5,
+            "state": "CHANGES_REQUESTED",
+            "user": {"login": "andrey"},
+            "commit_id": "abc",
+            "body": "Trim spaces",
+        }
+    ]
+    assert view(reviews=reviews).reviews[0]["body"] == "Trim spaces"

@@ -168,13 +168,18 @@ def run(ticket_key: str, mode: str, pr_number: int | None, deps: Deps) -> Outcom
         return Outcome("pr_open", pr=number, ui_changed=rules.facts["ui_changed"], cost=cost)
 
     # Rework: answer each comment, save the state, ask the reviewers again.
+    review_authors = {r["id"]: r["user"] for r in view.reviews}
     for reply in result.replies:
         word = {
             "fixed": f"Fixed in `{sha}`",
             "question": "Question",
             "spec_change": "This changes the ticket",
         }
-        deps.github.reply_review_comment(pr_number, reply["id"], f"{word[reply['result']]}: {reply['text']}")
+        text = f"{word[reply['result']]}: {reply['text']}"
+        if reply["id"] in review_authors:  # a review's own text has no thread; answer on the PR
+            deps.github.comment(pr_number, f"@{review_authors[reply['id']]} {text}")
+        else:
+            deps.github.reply_review_comment(pr_number, reply["id"], text)
     spec = [r for r in result.replies if r["result"] == "spec_change"]
     state = view.state_comment
     state.rounds[signal] = state.rounds.get(signal, 0) + 1
@@ -240,6 +245,9 @@ def _feedback(deps: Deps, view, writers: set[str], signal: str, work: Path) -> l
                 {"id": 0, "kind": "failed_check", "body": f"{c['name']}: {c['summary']}\n{c['text']}"}
             )
     open_reviews = {r["id"] for r in view.reviews if r["state"] == "CHANGES_REQUESTED"}
+    for r in view.reviews:  # the review's own text; view.reviews holds only writers' reviews
+        if r["state"] == "CHANGES_REQUESTED" and r.get("body", "").strip():
+            items.append({"id": r["id"], "kind": "review", "user": r["user"], "body": r["body"]})
     for c in deps.github.review_comments(view.number):
         if c["user"]["login"] in writers and c.get("pull_request_review_id") in open_reviews:
             items.append(

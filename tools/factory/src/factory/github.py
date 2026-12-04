@@ -116,7 +116,13 @@ def pr_view(pr, commits, check_runs, reviews, issue_comments, writers) -> PrView
             state, state_id = s, cm["id"]
     ticket = _ticket_from_branch(pr["head"]["ref"])
     counted = [
-        {"id": r["id"], "state": r["state"], "user": r["user"]["login"], "commit_id": r.get("commit_id")}
+        {
+            "id": r["id"],
+            "state": r["state"],
+            "user": r["user"]["login"],
+            "commit_id": r.get("commit_id"),
+            "body": r.get("body") or "",
+        }
         for r in reviews
         if r["user"]["login"] in writers
     ]
