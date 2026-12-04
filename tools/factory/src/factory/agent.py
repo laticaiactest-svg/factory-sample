@@ -111,6 +111,19 @@ def docker_command(image: str, work: str, budget_usd: float, model: str, name: s
     ]
 
 
+def tests_command(image: str, work: str, coverage_name: str) -> list[str]:
+    """The gate's test run. The agent wrote this code, so it runs in the agent image with NO environment:
+    the orchestrator's GitHub and Linear tokens live in our process and must never reach it."""
+    return [
+        "docker", "run", "--rm",
+        "-v", f"{work}:/work",
+        "-w", "/work",
+        "--memory", "4g",
+        image,
+        "uv", "run", "--all-packages", "pytest", "--cov", "--cov-report", f"json:/work/{coverage_name}",
+    ]  # fmt: skip
+
+
 def parse_result(stdout: str) -> AgentResult:
     try:
         envelope = json.loads(stdout.strip().splitlines()[-1] if stdout.strip() else "")

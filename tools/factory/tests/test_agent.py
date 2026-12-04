@@ -83,3 +83,14 @@ def test_parse_result_reports_the_agents_own_error():
     result = parse_result(json.dumps(envelope))
     assert result.status == "failed"
     assert "Not logged in" in result.summary
+
+
+def test_tests_run_in_a_container_without_any_key():
+    from factory.agent import tests_command
+
+    cmd = tests_command(image="factory-agent:1", work="/w/repo", coverage_name="coverage.json")
+    joined = " ".join(cmd)
+    assert cmd[:3] == ["docker", "run", "--rm"]
+    assert "-e" not in cmd  # no environment passes in: the agent's test code never sees a token
+    assert "-v /w/repo:/work" in joined
+    assert "--cov-report json:/work/coverage.json" in joined

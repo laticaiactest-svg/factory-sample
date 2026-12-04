@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from factory import config
-from factory.agent import AgentResult, docker_command, parse_result
+from factory.agent import AgentResult, docker_command, parse_result, tests_command
 from factory.poll import Action, PrView, Ticket, plan
 from factory.state import PrState, render_state
 
@@ -98,15 +98,19 @@ def docker_agent(image: str, model: str, linear, ticket_key: str, timeout_s: int
     return run_agent
 
 
-def uv_tests(work: Path, coverage_json: Path) -> bool:
-    proc = subprocess.run(
-        ["uv", "run", "--all-packages", "pytest", "--cov", "--cov-report", f"json:{coverage_json}"],
-        cwd=work,
-        capture_output=True,
-        text=True,
-    )
-    print(proc.stdout[-3000:])
-    return proc.returncode == 0
+def container_tests(image: str):
+    """The gate's test run, in the agent image with no keys (see agent.tests_command)."""
+
+    def run_tests(work: Path, coverage_json: Path) -> bool:
+        name = ".factory-coverage.json"  # the container can write only inside the work tree
+        proc = subprocess.run(tests_command(image, str(work), name), capture_output=True, text=True)
+        print(proc.stdout[-3000:])
+        inside = work / name
+        if inside.exists():
+            inside.replace(coverage_json)
+        return proc.returncode == 0
+
+    return run_tests
 
 
 def cmd_run(args) -> int:
@@ -119,7 +123,7 @@ def cmd_run(args) -> int:
         linear=linear,
         github=GitHub(),
         run_agent=docker_agent(args.image, args.model, linear, args.ticket, args.timeout),
-        run_tests=uv_tests,
+        run_tests=container_tests(args.image),
         clone_url=f"https://github.com/{config.REPO}.git",
         push_token=os.environ["GH_TOKEN"],
         workdir=Path(args.workdir),

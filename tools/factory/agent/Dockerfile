@@ -1,6 +1,8 @@
 # The agent's container: Claude Code, Python (uv), git. It holds no key; the model token comes in as an
 # environment variable for one run (CLAUDE_CODE_OAUTH_TOKEN), and the repo copy is mounted at /work.
-FROM node:22-bookworm-slim
+# Jenkins passes the ECR pull-through path, so no build pulls straight from Docker Hub.
+ARG NODE_IMAGE=node:22-bookworm-slim
+FROM ${NODE_IMAGE}
 
 ARG CLAUDE_CODE_VERSION=2.1.333
 RUN apt-get update \
