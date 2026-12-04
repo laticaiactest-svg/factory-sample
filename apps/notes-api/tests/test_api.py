@@ -26,3 +26,11 @@ def test_index_page_is_served():
     response = client().get("/")
     assert response.status_code == 200
     assert "<title>Notes</title>" in response.text
+
+
+def test_count_returns_number_of_notes():
+    c = client()
+    assert c.get("/api/notes/count").json() == {"count": 0}
+    c.post("/api/notes", json={"title": "One"})
+    c.post("/api/notes", json={"title": "Two"})
+    assert c.get("/api/notes/count").json() == {"count": 2}
