@@ -12,6 +12,9 @@ jobs:
   decide:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    # The approver key lives in the environment merge-gate, which admits only runs from main. A workflow that a
+    # writer pushes on another branch cannot get it, so nobody can approve their own PR with the App's key.
+    environment: merge-gate
     steps:
       - uses: actions/checkout@v4
         with:
