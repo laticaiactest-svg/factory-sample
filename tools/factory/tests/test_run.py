@@ -166,7 +166,7 @@ def test_new_run_pushes_a_branch_and_opens_a_pr(tmp_path, origin):
     assert "Factory-Run: https://jenkins/job/factory-run/5/" in log
     pr = deps.github.prs[0]
     assert "FLA-1" in pr["body"] and "Unit: apps/notes-api" in pr["body"]
-    assert "R1" in pr["body"]
+    assert "standard" in pr["body"]
     assert any("factory-state" in body for _, body in deps.github.comments)
     assert deps.linear.t.labels == {"factory-review"}
 

@@ -33,5 +33,5 @@ def test_policy_reads_commit_authors_from_git(repo, capsys):
     code = main(["policy", "--root", str(repo.root), "--base", base_of(repo), "--format", "json"])
     out = json.loads(capsys.readouterr().out)
     assert code == 0
-    assert out["class"] == "R0"
+    assert out["class"] == "routine"
     assert out["auto_merge"] is True

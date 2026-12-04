@@ -160,7 +160,7 @@ def run(ticket_key: str, mode: str, pr_number: int | None, deps: Deps) -> Outcom
         )
         pr = deps.github.open_pr(branch, f"{ticket_key}: {title}", body)
         number = pr["number"]
-        deps.github.add_labels(number, ["factory", f"risk-{decision.name.lower()}"])
+        deps.github.add_labels(number, ["factory", f"risk-{decision.name}"])
         state = PrState(ticket=ticket_key)
         state.add_run(mode="new", cost=cost, build=deps.build_url, at=deps.now())
         deps.github.comment(number, render_state(state))

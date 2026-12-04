@@ -34,7 +34,12 @@ def check_ready(description: str, units: list[str] | None = None) -> Ready:
         missing.append("Every acceptance criterion as Given / When / Then")
 
     if unit and unit.startswith(OUT_OF_SCOPE_UNITS):
-        return Ready(ok=False, unit=unit, missing=[f"The unit {unit} is out of scope (R3)."], declined=True)
+        return Ready(
+            ok=False,
+            unit=unit,
+            missing=[f"The unit {unit} is out of scope (risk class out-of-scope): a person does this work."],
+            declined=True,
+        )
     if unit and units is not None and unit not in units:
         missing.append(f"A known unit (got {unit}; known: {', '.join(units)})")
     return Ready(ok=not missing, unit=unit, missing=missing)
