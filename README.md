@@ -19,7 +19,7 @@ Factory — Requirements and Design* (v1.2). The code in `apps/` is fake on purp
 
 ## One ticket, step by step
 
-1. A person adds the label `factory` to a ticket in the Linear team Factory Lab (key FLAB).
+1. A person adds the label `factory` to a ticket in the Linear team FLAB (key FLA).
 2. `factory-poll` finds it within 2 minutes, checks the definition of ready, sets `factory-running`, and starts
    one `factory-run` build.
 3. `factory-run` clones this repo, starts the agent container, and gives it the ticket on stdin.

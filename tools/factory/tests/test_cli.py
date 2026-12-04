@@ -22,13 +22,13 @@ class Rec:
 def test_apply_writes_starts_to_a_file_and_calls_linear(tmp_path):
     lin, gh = Rec(), Rec()
     actions = [
-        Action("label", "FLAB-1", "id1", add={"factory-running"}, remove={"factory"}),
-        Action("start", "FLAB-1", "id1", params={"TICKET": "FLAB-1", "MODE": "new", "PR": ""}),
-        Action("comment", "FLAB-2", "id2", text="Not ready"),
+        Action("label", "FLA-1", "id1", add={"factory-running"}, remove={"factory"}),
+        Action("start", "FLA-1", "id1", params={"TICKET": "FLA-1", "MODE": "new", "PR": ""}),
+        Action("comment", "FLA-2", "id2", text="Not ready"),
     ]
     out = tmp_path / "starts.json"
     apply_actions(actions, lin, gh, out, prs={})
-    assert json.loads(out.read_text()) == [{"TICKET": "FLAB-1", "MODE": "new", "PR": ""}]
+    assert json.loads(out.read_text()) == [{"TICKET": "FLA-1", "MODE": "new", "PR": ""}]
     assert ("relabel", "id1", ["factory-running"], ["factory"]) in lin.calls
     assert ("comment", "id2", "Not ready") in lin.calls
 
@@ -38,7 +38,7 @@ def test_apply_handover_marks_the_state(tmp_path):
 
     view = PrView(
         number=7,
-        ticket="FLAB-2",
+        ticket="FLA-2",
         branch="b",
         head_sha="s",
         state="open",
@@ -49,12 +49,12 @@ def test_apply_handover_marks_the_state(tmp_path):
         reviews=[],
         approved=False,
         human_commit=True,
-        state_comment=PrState(ticket="FLAB-2"),
+        state_comment=PrState(ticket="FLA-2"),
         state_comment_id=99,
     )
     lin, gh = Rec(), Rec()
     apply_actions(
-        [Action("handover", "FLAB-2", "id2", pr=7, text="Handed over")],
+        [Action("handover", "FLA-2", "id2", pr=7, text="Handed over")],
         lin,
         gh,
         tmp_path / "s.json",
@@ -67,8 +67,8 @@ def test_apply_handover_marks_the_state(tmp_path):
 
 def test_free_slots_counts_running_tickets():
     t = [
-        Ticket("a", "FLAB-1", "", "", {"factory-running"}),
-        Ticket("b", "FLAB-2", "", "", {"factory-review"}),
+        Ticket("a", "FLA-1", "", "", {"factory-running"}),
+        Ticket("b", "FLA-2", "", "", {"factory-review"}),
     ]
     assert free_slots(t, pool=2) == 1
 
