@@ -21,6 +21,10 @@ def create_app() -> FastAPI:
     def list_notes() -> list[dict]:
         return notes
 
+    @app.get("/api/notes/count")
+    def count_notes() -> dict:
+        return {"count": len(notes)}
+
     @app.post("/api/notes")
     def create_note(note: NoteIn) -> dict:
         title = note.title.strip()
