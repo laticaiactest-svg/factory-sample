@@ -79,3 +79,18 @@ def test_day_usage_sums_runs_from_pr_states():
     s2.add_run(mode="new", cost=3.0, build="", at="2026-12-03T09:00:00Z")
     s2.add_run(mode="new", cost=9.0, build="", at="2026-12-02T09:00:00Z")
     assert day_usage([s1, s2], "2026-12-03") == (2, 5.0)
+
+
+def test_dry_run_prints_the_plan_and_writes_nothing(tmp_path, capsys):
+    lin, gh = Rec(), Rec()
+    actions = [
+        Action("label", "FLA-1", "id1", add={"factory-running"}, remove={"factory"}),
+        Action("start", "FLA-1", "id1", params={"TICKET": "FLA-1", "MODE": "new", "PR": ""}),
+        Action("comment", "FLA-2", "id2", text="Not ready"),
+    ]
+    out = tmp_path / "starts.json"
+    apply_actions(actions, lin, gh, out, prs={}, dry_run=True)
+    assert lin.calls == [] and gh.calls == []
+    assert json.loads(out.read_text()) == []  # a dry run starts nothing
+    printed = capsys.readouterr().out
+    assert "FLA-1" in printed and "start" in printed and "DRY RUN" in printed

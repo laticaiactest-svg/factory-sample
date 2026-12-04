@@ -29,9 +29,16 @@ def day_usage(states: list[PrState], day: str) -> tuple[int, float]:
     return sum(s.runs_on(day) for s in states), round(sum(s.cost_on(day) for s in states), 4)
 
 
-def apply_actions(actions: list[Action], linear, github, starts_file: Path, prs: dict[int, PrView]) -> None:
+def apply_actions(
+    actions: list[Action], linear, github, starts_file: Path, prs: dict[int, PrView], dry_run: bool = False
+) -> None:
     starts = []
+    if dry_run:
+        print("DRY RUN: the plan below changes nothing and starts nothing.")
     for a in actions:
+        print(f"{a.kind:8} {a.ticket} {a.reason} {sorted(a.add)} {sorted(a.remove)} {a.text[:60]!r}")
+        if dry_run:
+            continue
         if a.kind == "label":
             linear.relabel(a.ticket_id, a.add, a.remove)
         elif a.kind == "comment":
@@ -44,7 +51,6 @@ def apply_actions(actions: list[Action], linear, github, starts_file: Path, prs:
             linear.comment(a.ticket_id, a.text)
         elif a.kind == "start":
             starts.append(a.params)
-        print(f"{a.kind:8} {a.ticket} {a.reason} {sorted(a.add)} {sorted(a.remove)} {a.text[:60]!r}")
     starts_file.write_text(json.dumps(starts))
 
 
@@ -60,7 +66,7 @@ def cmd_poll(args) -> int:
     runs, cost = day_usage([v.state_comment for v in prs.values()], today)
     print(f"tickets={len(tickets)} prs={len(prs)} runs_today={runs} cost_today=${cost:.2f}")
     actions = plan(tickets, list(prs.values()), free_slots(tickets), runs_today=runs, cost_today=cost)
-    apply_actions(actions, linear, github, Path(args.starts), prs)
+    apply_actions(actions, linear, github, Path(args.starts), prs, dry_run=args.dry_run)
     return 0
 
 
@@ -148,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     poll = sub.add_parser("poll")
     poll.add_argument("--starts", default="starts.json")
+    poll.add_argument("--dry-run", action="store_true", help="Read and print the plan; change nothing")
     r = sub.add_parser("run")
     r.add_argument("--ticket", required=True)
     r.add_argument("--mode", choices=["new", "rework"], required=True)
