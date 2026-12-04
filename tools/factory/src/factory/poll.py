@@ -4,6 +4,7 @@ Order of work: mirror PR states to Linear, then rework runs, then new tickets (f
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 from factory import config
 from factory.ready import check_ready
@@ -21,6 +22,7 @@ class Ticket:
     description: str
     labels: set[str]
     url: str = ""
+    updated_at: datetime | None = None
 
 
 @dataclass
@@ -54,6 +56,15 @@ class Action:
     pr: int | None = None
 
 
+def is_stuck(t: Ticket, now: datetime | None) -> bool:
+    return (
+        now is not None
+        and t.updated_at is not None
+        and "factory-running" in t.labels
+        and now - t.updated_at > timedelta(minutes=config.STUCK_MINUTES)
+    )
+
+
 def _label(t: Ticket, add: set[str], remove: set[str]) -> Action:
     return Action("label", t.key, t.id, add=add, remove=remove & t.labels)
 
@@ -76,9 +87,27 @@ def plan(
     wip_limit: int = config.WIP_LIMIT,
     runs_today: int = 0,
     cost_today: float = 0.0,
+    now: datetime | None = None,
 ) -> list[Action]:
     actions: list[Action] = []
     by_key = {t.key: t for t in tickets}
+
+    # A run that Jenkins killed (timeout, lost agent) never sets its final label: free the ticket.
+    for t in tickets:
+        if is_stuck(t, now):
+            actions.append(_label(t, {"factory-failed"}, {"factory-running", "factory-rework"}))
+            actions.append(
+                Action(
+                    "comment",
+                    t.key,
+                    t.id,
+                    text=(
+                        f"No factory run finished within {config.STUCK_MINUTES} minutes, so the run was lost "
+                        "(for example a Jenkins timeout). A person must look; add `factory` again to retry."
+                    ),
+                )
+            )
+            t.labels = (t.labels - {"factory-running", "factory-rework"}) | {"factory-failed"}
     rework: list[tuple[Ticket, PrView, str]] = []
 
     for p in prs:

@@ -173,3 +173,38 @@ def test_re_added_factory_clears_needs_info():
     assert ("start", "FLA-1") in kinds(actions)
     label = next(a for a in actions if a.kind == "label")
     assert "factory-needs-info" in label.remove
+
+
+def test_a_run_silent_for_90_minutes_is_marked_failed():
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    stuck = ticket("FLA-9", {"factory-running"})
+    stuck.updated_at = now - timedelta(minutes=91)
+    actions = plan([stuck], [], free_slots=0, now=now)
+    label = next(a for a in actions if a.kind == "label")
+    assert label.add == {"factory-failed"} and label.remove == {"factory-running"}
+    assert any(a.kind == "comment" and "90 minutes" in a.text for a in actions)
+
+
+def test_a_recent_run_is_left_alone():
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    busy = ticket("FLA-9", {"factory-running", "factory-rework"})
+    busy.updated_at = now - timedelta(minutes=30)
+    assert plan([busy], [], free_slots=0, now=now) == []
+
+
+def test_the_stuck_check_frees_the_slot_in_the_same_poll():
+    from datetime import UTC, datetime, timedelta
+
+    from factory.cli import free_slots
+
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    stuck = ticket("FLA-9", {"factory-running"})
+    stuck.updated_at = now - timedelta(hours=3)
+    actions = plan(
+        [stuck, ticket("FLA-1", {"factory"})], [], free_slots=free_slots([stuck], pool=1, now=now), now=now
+    )
+    assert ("start", "FLA-1") in [(a.kind, a.ticket) for a in actions]

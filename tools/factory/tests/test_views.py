@@ -117,3 +117,16 @@ def test_review_text_is_kept():
         }
     ]
     assert view(reviews=reviews).reviews[0]["body"] == "Trim spaces"
+
+
+def test_linear_node_carries_its_update_time():
+    node = {
+        "id": "u1",
+        "identifier": "FLA-2",
+        "title": "t",
+        "description": "",
+        "url": "",
+        "updatedAt": "2026-12-04T21:22:24.013Z",
+        "labels": {"nodes": []},
+    }
+    assert ticket_from_node(node).updated_at.isoformat() == "2026-12-04T21:22:24.013000+00:00"

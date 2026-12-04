@@ -18,13 +18,14 @@ from pathlib import Path
 
 from factory import config
 from factory.agent import AgentResult, docker_command, parse_result, stream_lines, tests_command
-from factory.poll import Action, PrView, Ticket, plan
+from factory.poll import Action, PrView, Ticket, is_stuck, plan
 from factory.progress import watch_file
 from factory.state import PrState, render_state
 
 
-def free_slots(tickets: list[Ticket], pool: int = config.POOL_SIZE) -> int:
-    return max(0, pool - sum(1 for t in tickets if "factory-running" in t.labels))
+def free_slots(tickets: list[Ticket], pool: int = config.POOL_SIZE, now: datetime | None = None) -> int:
+    running = sum(1 for t in tickets if "factory-running" in t.labels and not is_stuck(t, now))
+    return max(0, pool - running)
 
 
 def day_usage(states: list[PrState], day: str) -> tuple[int, float]:
@@ -67,7 +68,10 @@ def cmd_poll(args) -> int:
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     runs, cost = day_usage([v.state_comment for v in prs.values()], today)
     print(f"tickets={len(tickets)} prs={len(prs)} runs_today={runs} cost_today=${cost:.2f}")
-    actions = plan(tickets, list(prs.values()), free_slots(tickets), runs_today=runs, cost_today=cost)
+    now = datetime.now(UTC)
+    actions = plan(
+        tickets, list(prs.values()), free_slots(tickets, now=now), runs_today=runs, cost_today=cost, now=now
+    )
     apply_actions(actions, linear, github, Path(args.starts), prs, dry_run=args.dry_run)
     return 0
 

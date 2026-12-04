@@ -12,6 +12,7 @@ RUN_BUDGET_USD = 15.0
 TICKET_BUDGET_USD = 40.0
 DAY_RUNS = 20
 DAY_BUDGET_USD = 150.0
+STUCK_MINUTES = 90  # a run's Jenkins timeout is 60; after 90 silent minutes no run holds the ticket
 UNITS = ["apps/notes-api", "libs/common"]
 
 LABELS = {

@@ -3,6 +3,7 @@
 import json
 import os
 import urllib.request
+from datetime import datetime
 
 from factory import config
 from factory.poll import Ticket
@@ -12,11 +13,11 @@ API = "https://api.linear.app/graphql"
 ISSUES = """
 query($team: String!) {
   issues(first: 100, filter: {team: {key: {eq: $team}}, labels: {some: {name: {startsWith: "factory"}}}}) {
-    nodes { id identifier title description url labels { nodes { name } } }
+    nodes { id identifier title description url updatedAt labels { nodes { name } } }
   }
 }"""
 ISSUE = """
-query($id: String!) { issue(id: $id) { id identifier title description url labels { nodes { name } } } }"""
+query($id: String!) { issue(id: $id) { id identifier title description url updatedAt labels { nodes { name } } } }"""
 LABELS = """
 query($team: String!) { issueLabels(first: 100, filter: {team: {key: {eq: $team}}}) { nodes { id name } } }"""
 
@@ -29,6 +30,7 @@ def ticket_from_node(node: dict) -> Ticket:
         description=node.get("description") or "",
         labels={label["name"] for label in node["labels"]["nodes"]},
         url=node.get("url", ""),
+        updated_at=datetime.fromisoformat(node["updatedAt"]) if node.get("updatedAt") else None,
     )
 
 
