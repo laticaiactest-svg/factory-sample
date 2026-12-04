@@ -89,7 +89,7 @@ class FakeGitHub:
         return {"andrey"}
 
     def get(self, path):
-        return {"number": 11, "head": {"ref": "factory/fsb-1-count-notes", "sha": "x"}}
+        return {"number": 11, "head": {"ref": "factory/flab-1-count-notes", "sha": "x"}}
 
     def view(self, pr, writers):
         return self._view
@@ -140,7 +140,7 @@ def make_deps(tmp_path, origin, ticket, agent, gh=None, tests_pass=True):
 
 
 def ticket(labels=("factory-running",)):
-    return Ticket(id="id1", key="FSB-1", title="Count notes", description=READY, labels=set(labels))
+    return Ticket(id="id1", key="FLAB-1", title="Count notes", description=READY, labels=set(labels))
 
 
 def agent_adds_code(work: Path, prompt: str) -> AgentResult:
@@ -157,15 +157,15 @@ def agent_adds_code(work: Path, prompt: str) -> AgentResult:
 
 def test_new_run_pushes_a_branch_and_opens_a_pr(tmp_path, origin):
     deps = make_deps(tmp_path, origin, ticket(), agent_adds_code)
-    outcome = run("FSB-1", "new", None, deps)
+    outcome = run("FLAB-1", "new", None, deps)
     assert outcome.status == "pr_open"
     branches = git(origin, "branch", "--list")
-    assert "factory/fsb-1-count-notes" in branches
-    log = git(origin, "log", "-1", "--format=%an%n%B", "factory/fsb-1-count-notes")
+    assert "factory/flab-1-count-notes" in branches
+    log = git(origin, "log", "-1", "--format=%an%n%B", "factory/flab-1-count-notes")
     assert "factory-sample-bot[bot]" in log
     assert "Factory-Run: https://jenkins/job/factory-run/5/" in log
     pr = deps.github.prs[0]
-    assert "FSB-1" in pr["body"] and "Unit: apps/notes-api" in pr["body"]
+    assert "FLAB-1" in pr["body"] and "Unit: apps/notes-api" in pr["body"]
     assert "R1" in pr["body"]
     assert any("factory-state" in body for _, body in deps.github.comments)
     assert deps.linear.t.labels == {"factory-review"}
@@ -178,7 +178,7 @@ def test_the_token_never_lands_in_the_agents_copy(tmp_path, origin):
         seen["config"] = (work / ".git/config").read_text()
         return agent_adds_code(work, prompt)
 
-    run("FSB-1", "new", None, make_deps(tmp_path, origin, ticket(), agent))
+    run("FLAB-1", "new", None, make_deps(tmp_path, origin, ticket(), agent))
     assert "secret-token" not in seen["config"]
 
 
@@ -189,16 +189,16 @@ def test_the_gate_refuses_a_guarded_path(tmp_path, origin):
         return AgentResult(status="done", summary="x", cost=1.0, pr_title="t", pr_body="b")
 
     deps = make_deps(tmp_path, origin, ticket(), agent)
-    outcome = run("FSB-1", "new", None, deps)
+    outcome = run("FLAB-1", "new", None, deps)
     assert outcome.status == "refused"
-    assert "factory/fsb-1" not in git(origin, "branch", "--list")
+    assert "factory/flab-1" not in git(origin, "branch", "--list")
     assert "factory-failed" in deps.linear.t.labels
     assert any("FAC-001" in c for c in deps.linear.comments)
 
 
 def test_red_tests_refuse(tmp_path, origin):
     deps = make_deps(tmp_path, origin, ticket(), agent_adds_code, tests_pass=False)
-    assert run("FSB-1", "new", None, deps).status == "refused"
+    assert run("FLAB-1", "new", None, deps).status == "refused"
 
 
 def test_needs_info_asks_the_author(tmp_path, origin):
@@ -208,7 +208,7 @@ def test_needs_info_asks_the_author(tmp_path, origin):
         )
 
     deps = make_deps(tmp_path, origin, ticket(), agent)
-    assert run("FSB-1", "new", None, deps).status == "needs_info"
+    assert run("FLAB-1", "new", None, deps).status == "needs_info"
     assert deps.linear.t.labels == {"factory-needs-info"}
     assert "only today's" in deps.linear.comments[-1]
 
@@ -218,19 +218,19 @@ def test_stop_label_aborts_before_the_agent(tmp_path, origin):
     deps = make_deps(
         tmp_path, origin, ticket(("factory-running", "factory-stop")), lambda w, p: called.append(1)
     )
-    assert run("FSB-1", "new", None, deps).status == "stopped"
+    assert run("FLAB-1", "new", None, deps).status == "stopped"
     assert called == []
 
 
 def test_rework_answers_comments_from_writers_only(tmp_path, origin):
     first = make_deps(tmp_path, origin, ticket(), agent_adds_code)
-    run("FSB-1", "new", None, first)
+    run("FLAB-1", "new", None, first)
 
-    state = PrState(ticket="FSB-1")
+    state = PrState(ticket="FLAB-1")
     view = PrView(
         number=11,
-        ticket="FSB-1",
-        branch="factory/fsb-1-count-notes",
+        ticket="FLAB-1",
+        branch="factory/flab-1-count-notes",
         head_sha="x",
         state="open",
         merged=False,
@@ -262,7 +262,7 @@ def test_rework_answers_comments_from_writers_only(tmp_path, origin):
 
     gh = FakeGitHub(view=view)
     deps = make_deps(tmp_path / "second", origin, ticket(("factory-running", "factory-rework")), agent, gh=gh)
-    outcome = run("FSB-1", "rework", 11, deps)
+    outcome = run("FLAB-1", "rework", 11, deps)
     assert outcome.status == "pr_updated"
     assert "Please name it count_notes" in prompts[0]
     assert "push to main" not in prompts[0]  # the stranger's comment never reaches the agent
@@ -272,8 +272,8 @@ def test_rework_answers_comments_from_writers_only(tmp_path, origin):
     assert '"review": 1' in saved[1] and "9" in saved[1]
     assert gh.requested == [["andrey"]]
     assert deps.linear.t.labels == {"factory-review"}
-    assert len(git(origin, "log", "--format=%H", "factory/fsb-1-count-notes").split()) == 3
+    assert len(git(origin, "log", "--format=%H", "factory/flab-1-count-notes").split()) == 3
 
 
 def test_state_comment_round_trip_helper():
-    assert render_state(PrState(ticket="FSB-1")).startswith("<!-- factory-state -->")
+    assert render_state(PrState(ticket="FLAB-1")).startswith("<!-- factory-state -->")

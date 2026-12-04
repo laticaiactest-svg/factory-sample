@@ -1,6 +1,6 @@
 """Limits and names. The orchestrator enforces them; the agent cannot change them (tools/ is guarded)."""
 
-LINEAR_TEAM = "FSB"
+LINEAR_TEAM = "FLAB"
 REPO = "laticaiactest-svg/factory-sample"
 BRANCH_PREFIX = "factory/"
 FACTORY_BOTS = {"factory-sample-bot[bot]"}  # the factory App's commit and comment identity

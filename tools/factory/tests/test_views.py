@@ -9,7 +9,7 @@ def raw_pr(**kw):
         "state": "open",
         "merged_at": None,
         "mergeable": True,
-        "head": {"ref": "factory/fsb-2-count", "sha": "abc"},
+        "head": {"ref": "factory/flab-2-count", "sha": "abc"},
     }
     pr.update(kw)
     return pr
@@ -28,7 +28,7 @@ def view(pr=None, commits=None, checks=None, reviews=None, comments=None):
 
 
 def test_ticket_key_comes_from_the_branch():
-    assert view().ticket == "FSB-2"
+    assert view().ticket == "FLAB-2"
 
 
 def test_failed_and_pending_checks():
@@ -74,13 +74,13 @@ def test_merge_commits_from_main_are_not_a_handover():
 
 
 def test_state_comment_is_read_from_the_factory_comment():
-    s = PrState(ticket="FSB-2", handled_reviews=[2])
+    s = PrState(ticket="FLAB-2", handled_reviews=[2])
     comments = [
         {"id": 99, "user": {"login": "factory-sample-bot[bot]"}, "body": render_state(s)},
         {
             "id": 98,
             "user": {"login": "stranger"},
-            "body": render_state(PrState(ticket="FSB-2", handed_over=True)),
+            "body": render_state(PrState(ticket="FLAB-2", handed_over=True)),
         },
     ]
     v = view(comments=comments)
@@ -96,11 +96,11 @@ def test_merged_pr():
 def test_linear_node_to_ticket():
     node = {
         "id": "u1",
-        "identifier": "FSB-2",
+        "identifier": "FLAB-2",
         "title": "Count",
         "description": None,
         "url": "https://linear.app/x",
         "labels": {"nodes": [{"name": "factory"}, {"name": "bug"}]},
     }
     t = ticket_from_node(node)
-    assert t.key == "FSB-2" and t.description == "" and t.labels == {"factory", "bug"}
+    assert t.key == "FLAB-2" and t.description == "" and t.labels == {"factory", "bug"}

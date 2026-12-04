@@ -1,7 +1,7 @@
 """The commands Jenkins runs.
 
 factory poll --starts starts.json             (job factory-poll; LINEAR_API_KEY, GH_TOKEN)
-factory run --ticket FSB-1 --mode new          (job factory-run; + CLAUDE_CODE_OAUTH_TOKEN)
+factory run --ticket FLAB-1 --mode new          (job factory-run; + CLAUDE_CODE_OAUTH_TOKEN)
 factory comment --pr 11 --body-file x.md       (the preview stage posts the screenshots link)
 """
 
