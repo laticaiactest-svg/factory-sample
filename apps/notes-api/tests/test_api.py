@@ -56,3 +56,8 @@ def test_filter_is_case_insensitive():
 def test_list_without_title_returns_all_notes():
     titles = [n["title"] for n in _two_notes().get("/api/notes").json()]
     assert titles == ["Buy milk", "Call mom"]
+
+
+def test_filter_trims_spaces_around_title():
+    titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": " milk "}).json()]
+    assert titles == ["Buy milk"]

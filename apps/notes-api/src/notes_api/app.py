@@ -21,7 +21,7 @@ def create_app() -> FastAPI:
     def list_notes(title: str | None = None) -> list[dict]:
         if title is None:
             return notes
-        needle = title.lower()
+        needle = title.strip().lower()
         return [n for n in notes if needle in n["title"].lower()]
 
     @app.get("/api/notes/count")
