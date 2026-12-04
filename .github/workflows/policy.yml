@@ -16,7 +16,7 @@ jobs:
     # writer pushes on another branch cannot get it, so nobody can approve their own PR with the App's key.
     environment: merge-gate
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
