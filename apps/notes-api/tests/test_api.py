@@ -34,3 +34,30 @@ def test_count_returns_number_of_notes():
     c.post("/api/notes", json={"title": "One"})
     c.post("/api/notes", json={"title": "Two"})
     assert c.get("/api/notes/count").json() == {"count": 2}
+
+
+def _two_notes():
+    c = client()
+    c.post("/api/notes", json={"title": "Buy milk"})
+    c.post("/api/notes", json={"title": "Call mom"})
+    return c
+
+
+def test_filter_notes_by_title():
+    titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": "milk"}).json()]
+    assert titles == ["Buy milk"]
+
+
+def test_filter_is_case_insensitive():
+    titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": "MILK"}).json()]
+    assert titles == ["Buy milk"]
+
+
+def test_list_without_title_returns_all_notes():
+    titles = [n["title"] for n in _two_notes().get("/api/notes").json()]
+    assert titles == ["Buy milk", "Call mom"]
+
+
+def test_filter_trims_spaces_around_title():
+    titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": " milk "}).json()]
+    assert titles == ["Buy milk"]
