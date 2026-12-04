@@ -38,7 +38,7 @@ jobs:
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "auto_merge=$(jq -r .auto_merge decision.json)" >> "$GITHUB_OUTPUT"
           echo "class=$(jq -r .class decision.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         if: steps.policy.outputs.pr != ''
         id: app
         with:
