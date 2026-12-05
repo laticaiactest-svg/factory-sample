@@ -14,7 +14,15 @@ from pathlib import Path
 from check.diff import FileChange
 
 # The agent may never change these: CI, the rules, the factory itself, agent instructions, root config.
-GUARDED = [".github/*", "tools/*", "AGENTS.md", "*/AGENTS.md", "pyproject.toml", "CODEOWNERS"]
+GUARDED = [
+    ".github/*",
+    "tools/*",
+    "*/chart/values-preview.yaml",
+    "AGENTS.md",
+    "*/AGENTS.md",
+    "pyproject.toml",
+    "CODEOWNERS",
+]
 MAX_CHANGED_LINES = 400
 MIN_CHANGED_LINE_COVERAGE = 0.8
 UI_PATTERNS = ["*/static/*", "*.html", "*.css", "*.js", "*.tsx"]

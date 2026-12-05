@@ -1,9 +1,14 @@
+import os
+import time
 from pathlib import Path
 
 from common.text import slugify
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
+
+from notes_api.files import MemoryFiles
+from notes_api.store import MemoryStore, from_env
 
 STATIC = Path(__file__).parent / "static"
 
@@ -13,29 +18,62 @@ class NoteIn(BaseModel):
     body: str = ""
 
 
-def create_app() -> FastAPI:
+def create_app(store=None, files=None) -> FastAPI:
+    """Without arguments, the app keeps everything in memory (tests). `app` below reads the environment."""
+    store = store if store is not None else MemoryStore()
+    files = files if files is not None else MemoryFiles()
     app = FastAPI(title="Notes")
-    notes: list[dict] = []
+
+    @app.get("/health")
+    def health() -> JSONResponse:
+        result, ok = {}, True
+        for name, backend in (("db", store), ("files", files)):
+            try:
+                backend.ping()
+                result[name] = "ok"
+            except Exception as e:  # noqa: BLE001 - health reports any failure
+                result[name], ok = f"error: {e}", False
+        return JSONResponse(result, status_code=200 if ok else 503)
 
     @app.get("/api/notes")
     def list_notes(title: str | None = None) -> list[dict]:
-        if title is None:
-            return notes
-        needle = title.strip().lower()
-        return [n for n in notes if needle in n["title"].lower()]
+        return store.list(None if title is None else title.strip())
 
     @app.get("/api/notes/count")
     def count_notes() -> dict:
-        return {"count": len(notes)}
+        return {"count": store.count()}
 
     @app.post("/api/notes")
     def create_note(note: NoteIn) -> dict:
         title = note.title.strip()
         if not title:
             raise HTTPException(status_code=422, detail="title must not be empty")
-        created = {"id": len(notes) + 1, "title": title, "slug": slugify(title), "body": note.body}
-        notes.append(created)
-        return created
+        return store.add(title, slugify(title), note.body)
+
+    def _note_or_404(note_id: int) -> dict:
+        note = store.get(note_id)
+        if note is None:
+            raise HTTPException(status_code=404, detail="no such note")
+        return note
+
+    @app.put("/api/notes/{note_id}/attachment", status_code=204)
+    async def put_attachment(note_id: int, request: Request) -> Response:
+        _note_or_404(note_id)
+        files.put(
+            str(note_id),
+            await request.body(),
+            request.headers.get("content-type", "application/octet-stream"),
+        )
+        return Response(status_code=204)
+
+    @app.get("/api/notes/{note_id}/attachment")
+    def get_attachment(note_id: int) -> Response:
+        _note_or_404(note_id)
+        found = files.get(str(note_id))
+        if found is None:
+            raise HTTPException(status_code=404, detail="no attachment")
+        data, content_type = found
+        return Response(content=data, media_type=content_type)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
@@ -44,4 +82,24 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+def prepare(store, files, attempts: int = 30, sleep=time.sleep) -> None:
+    """Create the table and the bucket. The backends may still be starting, so wait for them."""
+    for attempt in range(1, attempts + 1):
+        try:
+            if hasattr(store, "migrate"):
+                store.migrate()
+            files.ensure_bucket()
+            return
+        except Exception:
+            if attempt == attempts:
+                raise
+            sleep(2)
+
+
+def app_from_env() -> FastAPI:
+    store, files = from_env(os.environ)
+    prepare(store, files)
+    return create_app(store, files)
+
+
+app = app_from_env()
