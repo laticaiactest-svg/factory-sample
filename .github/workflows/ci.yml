@@ -9,8 +9,25 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    # Real engines for the integration tests (test-only credentials, nothing secret).
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+      TEST_S3_ENDPOINT_URL: http://localhost:7070
+      TEST_S3_ACCESS_KEY: testkey
+      TEST_S3_SECRET_KEY: testsecret
     steps:
       - uses: actions/checkout@v4
+      - name: S3 stand-in (versitygw; a service container cannot take arguments)
+        run: >-
+          docker run -d -p 7070:7070 -e ROOT_ACCESS_KEY_ID=testkey -e ROOT_SECRET_ACCESS_KEY=testsecret
+          --tmpfs /data versity/versitygw:v1.11.0 --port :7070 posix /data
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.7"
@@ -18,6 +35,15 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest --cov --cov-report json:coverage.json --cov-report term
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - name: Charts render with their preview values
+        run: |
+          for c in apps/*/chart; do
+            helm lint "$c" -f "$c/values-preview.yaml"
+            helm template preview "$c" -f "$c/values-preview.yaml" > /dev/null
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: coverage

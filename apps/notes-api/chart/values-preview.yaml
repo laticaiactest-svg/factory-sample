@@ -1,0 +1,14 @@
+# preview: real: Postgres 17 (own pod, empty at start) · stand-in: S3 (versitygw, own pod) · not used: nothing else
+# The factory-preview job copies the line above into the PR. This file is guarded (FAC-001): the agent cannot
+# change what its own preview runs.
+image:
+  pullPolicy: Never  # the preview VM builds the image from the PR and imports it into k3s
+
+service:
+  nodePort: 30080
+
+postgres:
+  inCluster: true
+
+s3:
+  inCluster: true

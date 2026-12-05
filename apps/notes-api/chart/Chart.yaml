@@ -1,0 +1,6 @@
+apiVersion: v2
+name: notes-api
+description: The notes app of factory-sample, with its database and file store when they run in the cluster.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
