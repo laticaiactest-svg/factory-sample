@@ -9,7 +9,7 @@
   </style>
 </head>
 <body>
-  <h1>Notes</h1>
+  <h1>Notes <span id="count"></span></h1>
   <form id="new-note">
     <input id="title" name="title" placeholder="Title" required>
     <input id="body" name="body" placeholder="Text">
@@ -21,6 +21,7 @@
       const notes = await (await fetch('/api/notes')).json();
       const list = document.getElementById('notes');
       list.innerHTML = '';
+      document.getElementById('count').textContent = `(${notes.length})`;
       for (const n of notes) {
         const li = document.createElement('li');
         li.textContent = `${n.title}: ${n.body}`;
