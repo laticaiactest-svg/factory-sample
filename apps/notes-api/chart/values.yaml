@@ -1,0 +1,20 @@
+# Defaults: the app uses services outside the cluster, named by `externalDatabaseSecret` and `s3`.
+# values-preview.yaml turns on the in-cluster Postgres and S3 stand-in for a preview.
+image:
+  repository: notes-api
+  tag: preview
+  pullPolicy: IfNotPresent
+
+service:
+  nodePort: null  # a NodePort number, or null for ClusterIP
+
+postgres:
+  inCluster: false
+  image: postgres:17
+externalDatabaseSecret: ""  # a Secret with key DATABASE_URL, when postgres.inCluster is false
+
+s3:
+  inCluster: false
+  image: versity/versitygw:v1.11.0
+  endpoint: ""  # the S3 endpoint, when s3.inCluster is false
+  bucket: notes

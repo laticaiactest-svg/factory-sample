@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {app: {{ .Release.Name }}}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports: [{containerPort: 8000}]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.postgres.inCluster }}{{ .Release.Name }}-credentials{{ else }}{{ required "externalDatabaseSecret is required" .Values.externalDatabaseSecret }}{{ end }}
+                  key: DATABASE_URL
+            - name: S3_ENDPOINT_URL
+              value: {{ if .Values.s3.inCluster }}{{ printf "http://%s-s3:7070" .Release.Name | quote }}{{ else }}{{ required "s3.endpoint is required" .Values.s3.endpoint | quote }}{{ end }}
+            - name: S3_BUCKET
+              value: {{ .Values.s3.bucket | quote }}
+            {{- if .Values.s3.inCluster }}
+            - name: S3_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: {{ .Release.Name }}-credentials, key: S3_ACCESS_KEY}}
+            - name: S3_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: {{ .Release.Name }}-credentials, key: S3_SECRET_KEY}}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  type: {{ if .Values.service.nodePort }}NodePort{{ else }}ClusterIP{{ end }}
+  selector: {app: {{ .Release.Name }}}
+  ports:
+    - port: 8000
+      targetPort: 8000
+      {{- if .Values.service.nodePort }}
+      nodePort: {{ .Values.service.nodePort }}
+      {{- end }}

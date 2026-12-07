@@ -1,0 +1,77 @@
+{{- /* The in-cluster Postgres and S3 stand-in: one pod each, storage deleted with the preview. */ -}}
+{{- if .Values.postgres.inCluster }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: {{ .Release.Name }}-postgres}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}-postgres}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image }}
+          env:
+            - {name: POSTGRES_USER, value: notes}
+            - {name: POSTGRES_DB, value: notes}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ .Release.Name }}-credentials, key: POSTGRES_PASSWORD}}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [pg_isready, -U, notes]}
+            periodSeconds: 3
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-postgres
+spec:
+  selector: {app: {{ .Release.Name }}-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+{{- end }}
+{{- if .Values.s3.inCluster }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-s3
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: {{ .Release.Name }}-s3}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}-s3}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: s3
+          image: {{ .Values.s3.image }}
+          args: ["--port", ":7070", "posix", "/data"]
+          env:
+            - name: ROOT_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: {{ .Release.Name }}-credentials, key: S3_ACCESS_KEY}}
+            - name: ROOT_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: {{ .Release.Name }}-credentials, key: S3_SECRET_KEY}}
+          ports: [{containerPort: 7070}]
+          readinessProbe:
+            tcpSocket: {port: 7070}
+            periodSeconds: 3
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-s3
+spec:
+  selector: {app: {{ .Release.Name }}-s3}
+  ports: [{port: 7070, targetPort: 7070}]
+{{- end }}

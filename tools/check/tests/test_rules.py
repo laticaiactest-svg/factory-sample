@@ -28,6 +28,14 @@ def test_fac001_a_guarded_path_blocks(repo):
     assert result.blocked
 
 
+def test_fac001_the_preview_values_are_guarded(repo):
+    # The agent must not weaken its own preview, for example by turning Postgres into a fake.
+    repo.write("apps/notes-api/chart/values-preview.yaml", "postgres:\n  inCluster: false\n")
+    repo.commit()
+    result = check(repo, unit="apps/notes-api")
+    assert "FAC-001" in rules_of(result.findings)
+
+
 def test_fac002_removing_an_assert_blocks(repo):
     repo.write("apps/notes-api/tests/test_app.py", "def test_a():\n    assert 1\n")
     repo.commit()
