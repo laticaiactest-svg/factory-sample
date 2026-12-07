@@ -11,6 +11,7 @@ from factory.preview import Preview, PreviewError
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 SHA = "abc123def4567890abc123def4567890abc12345"
+RUN = "20261207T120000Z"  # NOW as a run id: each launch gets its own folder
 
 
 class FakeEc2:
@@ -100,17 +101,26 @@ def make(ec2=None, s3=None, results=None, sleeps=None):
     def sleep(seconds):
         slept.append(seconds)
         if results is not None:
-            s3.objects[preview.keys(7, SHA)["results"]] = results_tar(results)
+            s3.objects[preview.keys(7, SHA, RUN)["results"]] = results_tar(results)
 
     return Preview(
         ec2=ec2 or FakeEc2(), s3=s3, bucket="latica-factory-preview", now=lambda: NOW, sleep=sleep, wait_s=60
     )
 
 
-def test_keys_use_the_pr_and_a_short_sha():
-    k = preview.keys(7, SHA)
-    assert k["bundle"] == "previews/pr-7/abc123def456/bundle.tar"
-    assert k["results"] == "previews/pr-7/abc123def456/results.tar.gz"
+def test_keys_use_the_pr_a_short_sha_and_the_run():
+    k = preview.keys(7, SHA, RUN)
+    assert k["bundle"] == f"previews/pr-7/abc123def456/{RUN}/bundle.tar"
+    assert k["results"] == f"previews/pr-7/abc123def456/{RUN}/results.tar.gz"
+
+
+def test_results_of_an_earlier_run_of_the_same_commit_are_never_read():
+    """factory-preview #2 read #1's results for the same PR and SHA, and terminated its own new VM."""
+    s3 = FakeS3()
+    s3.objects[preview.keys(7, SHA, "20261207T110000Z")["results"]] = results_tar(GOOD)
+    ec2 = FakeEc2()
+    result = make(ec2=ec2, s3=s3, results=None).up(pr=7, sha=SHA, bundle="bundle.tar")
+    assert result.status["failed_step"] == "no results in time"
 
 
 def test_user_data_downloads_the_bundle_and_runs_its_bootstrap():
@@ -133,7 +143,9 @@ def test_up_launches_from_the_template_with_tags_and_no_identity():
     ec2 = FakeEc2()
     s3 = FakeS3()
     make(ec2=ec2, s3=s3, results=GOOD).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert s3.uploads == [("bundle.tar", "latica-factory-preview", "previews/pr-7/abc123def456/bundle.tar")]
+    assert s3.uploads == [
+        ("bundle.tar", "latica-factory-preview", f"previews/pr-7/abc123def456/{RUN}/bundle.tar")
+    ]
     run = next(c[1] for c in ec2.calls if c[0] == "run")
     assert run["LaunchTemplate"] == {"LaunchTemplateName": preview.LAUNCH_TEMPLATE, "Version": "$Default"}
     assert run["MinCount"] == run["MaxCount"] == 1

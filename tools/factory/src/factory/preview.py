@@ -5,8 +5,9 @@ in the preview bucket, and launches one VM from the launch template `latica-fact
 instance profile; it gets two presigned URLs in its user data: GET for the bundle, PUT for its results. The agent
 never connects to the VM (the agents' VPC has no route to it); it waits for the results object in S3.
 
-Example: `up` for PR 7 at SHA abc123def456… writes previews/pr-7/abc123def456/bundle.tar, launches a VM tagged
-latica:factory-preview=pr-7, and about 4 minutes later reads previews/pr-7/abc123def456/results.tar.gz.
+Example: `up` for PR 7 at SHA abc123def456… writes previews/pr-7/abc123def456/<run>/bundle.tar, launches a VM tagged
+latica:factory-preview=pr-7, and some minutes later reads results.tar.gz from the same folder. <run> is the
+launch time, e.g. 20261207T201320Z.
 """
 
 from __future__ import annotations
@@ -36,8 +37,9 @@ class PreviewError(Exception):
     pass
 
 
-def keys(pr: int, sha: str) -> dict[str, str]:
-    prefix = f"previews/pr-{pr}/{sha[:12]}/"
+def keys(pr: int, sha: str, run: str) -> dict[str, str]:
+    # One folder per launch: a second preview of the same commit must never read the first one's results.
+    prefix = f"previews/pr-{pr}/{sha[:12]}/{run}/"
     return {"prefix": prefix, "bundle": prefix + "bundle.tar", "results": prefix + "results.tar.gz"}
 
 
@@ -114,7 +116,7 @@ class Preview:
                 f"{len(others)} previews are live ({', '.join(sorted(others))}); the cap is {MAX_LIVE}"
             )
 
-        k = keys(pr, sha)
+        k = keys(pr, sha, self.now().strftime("%Y%m%dT%H%M%SZ"))
         self.s3.upload_file(Filename=bundle, Bucket=self.bucket, Key=k["bundle"])
         get_url = self.s3.generate_presigned_url(
             ClientMethod="get_object", Params={"Bucket": self.bucket, "Key": k["bundle"]}, ExpiresIn=URL_TTL_S

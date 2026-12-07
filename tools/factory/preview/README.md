@@ -10,7 +10,7 @@ The preview VM sits in the app tier of the dev platform VPC (`10.40.0.0/16`). Th
 old dev VPC (`172.23.0.0/20`), and no route joins the two VPCs. So the agent and the VM never talk directly.
 They exchange two objects in the preview bucket:
 
-1. The agent builds the bundle (`factory preview bundle`) and uploads it to `previews/pr-<n>/<sha12>/bundle.tar`.
+1. The agent builds the bundle (`factory preview bundle`) and uploads it to `previews/pr-<n>/<sha12>/<run>/bundle.tar`; `<run>` is the launch time, so a second preview of the same commit never reads the first one's results.
 2. The agent launches the VM from the launch template `latica-factory-preview`. The user data holds two
    presigned URLs: a GET URL for the bundle and a PUT URL for the results.
 3. The VM downloads the bundle, and `bootstrap.sh` installs k3s offline. k3s imports the images, and the
