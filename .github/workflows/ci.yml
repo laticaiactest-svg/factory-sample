@@ -23,7 +23,7 @@ jobs:
       TEST_S3_ACCESS_KEY: testkey
       TEST_S3_SECRET_KEY: testsecret
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: S3 stand-in (versitygw; a service container cannot take arguments)
         run: >-
           docker run -d -p 7070:7070 -e ROOT_ACCESS_KEY_ID=testkey -e ROOT_SECRET_ACCESS_KEY=testsecret
@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: tests
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
