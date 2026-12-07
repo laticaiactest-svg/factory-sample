@@ -13,4 +13,5 @@ def test_add_a_note_shows_it_in_the_list(page: Page):
     page.fill("#body", "2 liters")
     page.click("button[type=submit]")
     expect(page.locator("#notes li")).to_have_text(["Buy milk: 2 liters"])
+    expect(page.locator("#count")).to_have_text("(1)")
     page.screenshot(path="screenshots/add-note.png", full_page=True)
