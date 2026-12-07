@@ -4,7 +4,7 @@ No new store: the PR already exists, people can read the state, and only the fac
 """
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
 MARK = "<!-- factory-state -->"
 
@@ -18,7 +18,6 @@ class PrState:
     handled_conflict_sha: str = ""
     runs: list = field(default_factory=list)
     handed_over: bool = False
-    preview_sha: str = ""  # the head commit whose preview VM runs now; "" when none
 
     def add_run(self, mode: str, cost: float, build: str, at: str) -> None:
         self.runs.append({"mode": mode, "cost": round(cost, 4), "build": build, "at": at})
@@ -43,4 +42,6 @@ def parse_state(comment: str) -> PrState | None:
     if not comment.startswith(MARK):
         return None
     raw = comment.split("```json", 1)[1].rsplit("```", 1)[0]
-    return PrState(**json.loads(raw))
+    known = {f.name for f in fields(PrState)}
+    # An older factory wrote fields that are gone now (e.g. preview_sha); keep what this version knows.
+    return PrState(**{k: v for k, v in json.loads(raw).items() if k in known})

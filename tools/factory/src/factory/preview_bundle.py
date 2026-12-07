@@ -1,19 +1,21 @@
-"""Build the preview bundle on the Jenkins agent: one tar with everything the preview VM needs.
+"""Build what a preview VM needs, on the Jenkins agent: a base bundle once, then one payload per deploy (stage A).
 
-The VM has no internet and no AWS identity (Preview Dependencies v1.2, section 3.3). So the agent, which has
-both, prepares the whole preview: k3s for an offline install, every container image, the rendered chart, the
-fence, the jobs and the e2e tests. The VM downloads the tar through one presigned URL and runs bootstrap.sh.
+The VM has no internet and no AWS identity (Preview Dependencies v1.2, section 3.3), so the agent prepares
+everything and the VM downloads it through presigned URLs.
 
-Bundle layout:
-    bootstrap.sh                   runs on the VM (tools/factory/preview/bootstrap.sh)
-    k3s                            the k3s binary, checked against k3s.lock
-    images/*.tar, *.tar.zst        k3s imports these at its first start (offline install)
-    manifests/*.yaml               k3s applies these at start: the namespace and the fence
-    app/app.yaml                   the rendered chart; bootstrap.sh applies it into the namespace preview
-    jobs/*.yaml                    the fence check and the e2e tests, applied when the app is ready
-    e2e-tests/                     apps/<app>/tests/e2e from the PR
-    fence_check.py                 this package's fence check
-    meta.json                      app, PR, SHA, fidelity line, probes
+Base bundle (built from main when factory-run starts; the VM boots from it while the agent codes):
+    bootstrap.sh, vm_agent.py, fence_check.py    the boot, the inbox loop, the fence check
+    k3s                                          the k3s binary, checked against k3s.lock
+    images/*.tar, *.tar.zst                      k3s imports these at its first start: the chart's other images
+                                                 (Postgres, versitygw), the test image and k3s's own images
+    manifests/*.yaml, jobs/*.yaml                the namespace and the fence; the fence check and UI test jobs
+    meta.json                                    app, k3s version, base_images
+
+Payload (built from the PR's commit for each deploy):
+    images/*.tar                                 the app image, and any chart image the base lacks
+    app.yaml                                     the rendered chart (values-preview.yaml)
+    e2e-tests/                                   apps/<app>/tests/e2e
+    meta.json                                    app, PR, SHA, fidelity line, probes
 """
 
 from __future__ import annotations
@@ -72,11 +74,11 @@ def read_lock(path: Path) -> dict[str, str]:
 
 @dataclass
 class BundleSpec:
-    repo: Path  # the PR checkout
+    repo: Path  # main for the base bundle, the PR checkout for a payload
     app: str  # apps/<app>
     out: Path  # the bundle tar to write
-    pr: int
-    sha: str
+    pr: int = 0
+    sha: str = ""
     arch: str = "amd64"
     mirror: str = ""  # prefix for Docker official images, e.g. <ECR>/ecr-public/docker/library
     probes: tuple[str, ...] = ()  # host:port the fence check must NOT reach
@@ -116,63 +118,95 @@ def _k3s(spec: BundleSpec, stage: Path) -> str:
     return version
 
 
-def build(spec: BundleSpec) -> dict:
+def payload_images(rendered: list[str], base: list[str]) -> list[str]:
+    """The app image first (always new), then every chart image the base bundle lacks."""
+    app, rest = rendered[0], rendered[1:]
+    return [app, *[i for i in rest if i not in base]]
+
+
+def _render(spec: BundleSpec) -> tuple[str, str]:
     chart = spec.repo / "apps" / spec.app / "chart"
     values = chart / "values-preview.yaml"
     fidelity = fidelity_line(values.read_text())
-    platform = f"linux/{spec.arch}"
+    rendered = _sh(
+        "helm", "template", spec.app, str(chart), "-f", str(values), "--namespace", "preview",
+        capture_output=True,
+    ).stdout  # fmt: skip
+    return rendered, fidelity
+
+
+def _pull(images: list[str], spec: BundleSpec) -> None:
+    for image in images:
+        source = pull_source(image, spec.mirror)
+        _sh("docker", "pull", "-q", "--platform", f"linux/{spec.arch}", source)
+        if source != image:
+            _sh("docker", "tag", source, image)
+
+
+def _tar(stage: Path, out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(out, "w") as tar:
+        tar.add(stage, arcname=".")
+
+
+def build_base(spec: BundleSpec) -> dict:
+    """What the VM needs before any code: k3s, the chart's other images, the test image, the fence, the agent.
+
+    `spec.repo` is main. The VM boots from this while the agent codes; meta["base_images"] tells build_payload
+    which images the VM already has.
+    """
+    rendered, _ = _render(spec)
+    base_images = images_in(rendered)[1:]
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        for d in ("images", "manifests", "jobs", "app"):
+        for d in ("images", "manifests", "jobs"):
             (stage / d).mkdir()
-
-        rendered = _sh(
-            "helm", "template", spec.app, str(chart), "-f", str(values), "--namespace", "preview",
-            capture_output=True,
-        ).stdout  # fmt: skip
-        # bootstrap.sh applies the app into the namespace `preview`: helm template does not write a namespace.
-        (stage / "app" / "app.yaml").write_text(rendered)
-        for f in sorted((PREVIEW_DIR / "manifests").glob("*.yaml")):
-            shutil.copy(f, stage / "manifests" / f.name)
-        for f in sorted((PREVIEW_DIR / "jobs").glob("*.yaml")):
-            shutil.copy(f, stage / "jobs" / f.name)
-
-        images = images_in(rendered)
-        app_image = images[0]
+        for sub in ("manifests", "jobs"):
+            for f in sorted((PREVIEW_DIR / sub).glob("*.yaml")):
+                shutil.copy(f, stage / sub / f.name)
         _sh(
-            "docker", "buildx", "build", "--platform", platform, "--load", "-t", app_image,
-            "-f", str(spec.repo / "apps" / spec.app / "Dockerfile"), str(spec.repo),
-        )  # fmt: skip
-        _sh(
-            "docker", "buildx", "build", "--platform", platform, "--load", "-t", E2E_IMAGE,
+            "docker", "buildx", "build", "--platform", f"linux/{spec.arch}", "--load", "-t", E2E_IMAGE,
             str(PREVIEW_DIR / "e2e"),
         )  # fmt: skip
-        for image in images[1:]:
-            source = pull_source(image, spec.mirror)
-            _sh("docker", "pull", "-q", "--platform", platform, source)
-            if source != image:
-                _sh("docker", "tag", source, image)
-        for n, image in enumerate([*images, E2E_IMAGE]):
+        _pull(base_images, spec)
+        for n, image in enumerate([*base_images, E2E_IMAGE]):
             _sh("docker", "save", "-o", str(stage / "images" / f"{n:02d}.tar"), image)
-
         version = _k3s(spec, stage)
         shutil.copy(PREVIEW_DIR / "bootstrap.sh", stage / "bootstrap.sh")
-        shutil.copy(HERE / "fence_check.py", stage / "fence_check.py")
+        for module in ("fence_check.py", "vm_agent.py"):
+            shutil.copy(HERE / module, stage / module)
+        meta = {"app": spec.app, "arch": spec.arch, "k3s": version, "base_images": base_images}
+        (stage / "meta.json").write_text(json.dumps(meta, indent=2))
+        _tar(stage, spec.out)
+    return meta
+
+
+def build_payload(spec: BundleSpec, base_images: list[str]) -> dict:
+    """One deploy: the PR's app image, any chart image the base lacks, the rendered chart, the UI tests."""
+    rendered, fidelity = _render(spec)
+    images = payload_images(images_in(rendered), base_images)
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        (stage / "images").mkdir()
+        # vm_agent.py applies app.yaml into the namespace `preview`: helm template does not write a namespace.
+        (stage / "app.yaml").write_text(rendered)
+        _sh(
+            "docker", "buildx", "build", "--platform", f"linux/{spec.arch}", "--load", "-t", images[0],
+            "-f", str(spec.repo / "apps" / spec.app / "Dockerfile"), str(spec.repo),
+        )  # fmt: skip
+        _pull(images[1:], spec)
+        for n, image in enumerate(images):
+            _sh("docker", "save", "-o", str(stage / "images" / f"{n:02d}.tar"), image)
         e2e = spec.repo / "apps" / spec.app / "tests" / "e2e"
         shutil.copytree(e2e, stage / "e2e-tests") if e2e.is_dir() else (stage / "e2e-tests").mkdir()
-
         meta = {
             "app": spec.app,
             "pr": spec.pr,
             "sha": spec.sha,
             "fidelity": fidelity,
-            "arch": spec.arch,
-            "k3s": version,
             "images": images,
             "probes": list(spec.probes),
         }
         (stage / "meta.json").write_text(json.dumps(meta, indent=2))
-        spec.out.parent.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(spec.out, "w") as tar:
-            tar.add(stage, arcname=".")
+        _tar(stage, spec.out)
     return meta

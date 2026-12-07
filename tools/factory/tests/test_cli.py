@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from factory.cli import apply_actions, day_usage, free_slots
 from factory.poll import Action, Ticket
 from factory.state import PrState
@@ -96,64 +97,42 @@ def test_dry_run_prints_the_plan_and_writes_nothing(tmp_path, capsys):
     assert "FLA-1" in printed and "start" in printed and "DRY RUN" in printed
 
 
-def test_preview_up_over_the_cap_writes_a_failed_summary(tmp_path, monkeypatch):
+def test_preview_up_over_the_cap_writes_a_failed_summary_before_any_build(tmp_path, monkeypatch):
     from factory import cli, preview
 
     class Full:
-        def up(self, pr, sha, bundle):
+        def live(self, key):
+            return []
+
+        def ensure_room(self, key):
             raise preview.PreviewError("3 previews are live (pr-1, pr-2, pr-3); the cap is 3")
 
     monkeypatch.setattr(cli, "_previews", lambda: Full())
+    monkeypatch.setattr(
+        "factory.preview_bundle.build_base", lambda spec: pytest.fail("no build over the cap")
+    )
     rc = cli.main(["preview", "up", "--pr", "7", "--sha", "abc123def4567890", "--out", str(tmp_path)])
     assert rc == 1
-    text = (tmp_path / "summary.md").read_text()
-    assert "3 previews are live" in text
+    assert "3 previews are live" in (tmp_path / "summary.md").read_text()
     assert json.loads((tmp_path / "result.json").read_text())["ok"] is False
 
 
-def _view(number, sha="abc", preview_sha=""):
-    from factory.poll import PrView
-
-    return PrView(
-        number=number,
-        ticket="FLA-1",
-        branch="b",
-        head_sha=sha,
-        state="open",
-        merged=False,
-        mergeable=True,
-        failed_checks=[],
-        pending_checks=False,
-        reviews=[],
-        approved=False,
-        human_commit=False,
-        state_comment=PrState(ticket="FLA-1", preview_sha=preview_sha),
-        state_comment_id=55,
-    )
-
-
-def test_apply_a_preview_starts_the_job_and_records_the_sha(tmp_path):
-    lin, gh = Rec(), Rec()
-    out = tmp_path / "starts.json"
-    params = {"JOB": "factory/factory-preview", "ACTION": "up", "PR": "7", "SHA": "abc"}
-    apply_actions([Action("preview", "FLA-1", "id1", pr=7, params=params)], lin, gh, out, prs={7: _view(7)})
-    assert json.loads(out.read_text()) == [params]
-    edit = next(c for c in gh.calls if c[0] == "edit")
-    assert edit[1] == 55 and '"preview_sha": "abc"' in edit[2]
-
-
-def test_apply_a_preview_down_terminates_and_forgets_the_sha(tmp_path):
+def test_apply_a_preview_down_terminates_by_key(tmp_path):
     lin, gh = Rec(), Rec()
     downs = []
-    view = _view(7, preview_sha="abc")
     apply_actions(
-        [Action("preview_down", "FLA-1", "id1", pr=7)],
+        [Action("preview_down", "FLA-1", "id1", pr=7, params={"KEY": "ticket-fla-1"})],
         lin,
         gh,
         tmp_path / "s.json",
-        prs={7: view},
-        preview_down=lambda pr: downs.append(pr) or ["i-1"],
+        prs={},
+        preview_down=lambda key: downs.append(key) or ["i-1"],
     )
-    assert downs == [7]
-    assert view.state_comment.preview_sha == ""
-    assert any(c[0] == "edit" and '"preview_sha": ""' in c[2] for c in gh.calls)
+    assert downs == ["ticket-fla-1"]
+
+
+def test_an_old_state_comment_with_retired_fields_still_parses():
+    from factory.state import MARK, parse_state
+
+    body = f'{MARK}\n```json\n{{"ticket": "FLA-1", "preview_sha": "abc"}}\n```\n'
+    assert parse_state(body).ticket == "FLA-1"
