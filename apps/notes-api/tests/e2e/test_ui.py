@@ -14,3 +14,19 @@ def test_add_a_note_shows_it_in_the_list(page: Page):
     page.click("button[type=submit]")
     expect(page.locator("#notes li")).to_have_text(["Buy milk: 2 liters"])
     page.screenshot(path="screenshots/add-note.png", full_page=True)
+
+
+def test_empty_message_shows_then_hides_after_adding_a_note(page: Page):
+    # Show the empty page whatever the preview database holds, then let real requests through.
+    page.route(
+        "**/api/notes",
+        lambda route: route.fulfill(json=[]) if route.request.method == "GET" else route.fallback(),
+        times=1,
+    )
+    page.goto(BASE_URL)
+    expect(page.locator("#empty")).to_have_text("No notes yet.")
+    expect(page.locator("#empty")).to_be_visible()
+    page.fill("#title", "First note")
+    page.click("button[type=submit]")
+    expect(page.locator("#notes li").first).to_be_visible()
+    expect(page.locator("#empty")).to_be_hidden()

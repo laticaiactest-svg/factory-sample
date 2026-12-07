@@ -61,3 +61,10 @@ def test_list_without_title_returns_all_notes():
 def test_filter_trims_spaces_around_title():
     titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": " milk "}).json()]
     assert titles == ["Buy milk"]
+
+
+def test_index_page_has_an_empty_message_element():
+    text = client().get("/").text
+    assert 'id="empty"' in text
+    assert "No notes yet." in text
+    assert "getElementById('empty').hidden = notes.length > 0" in text
