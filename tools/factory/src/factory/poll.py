@@ -45,7 +45,7 @@ class PrView:
 
 @dataclass
 class Action:
-    kind: str  # start | label | comment | handover
+    kind: str  # start | label | comment | handover | preview | preview_down
     ticket: str
     ticket_id: str = ""
     params: dict = field(default_factory=dict)
@@ -112,7 +112,11 @@ def plan(
 
     for p in prs:
         t = by_key.get(p.ticket)
-        if t is None or "factory-stop" in t.labels:
+        if t is None:
+            continue
+        if p.state == "closed" and p.state_comment.preview_sha:
+            actions.append(Action("preview_down", t.key, t.id, pr=p.number, reason="pr closed"))
+        if "factory-stop" in t.labels:
             continue
         if p.merged:
             if "factory-merged" not in t.labels:
@@ -166,8 +170,13 @@ def plan(
                 )
             else:
                 rework.append((t, p, signal))
-        elif p.approved and "factory-approved" not in t.labels:
+            continue
+        if p.approved and "factory-approved" not in t.labels:
             actions.append(_label(t, {"factory-approved"}, set()))
+        if p.head_sha != p.state_comment.preview_sha:
+            # A rework is about to push again, so only a PR the factory is done with gets a preview.
+            params = {"JOB": config.PREVIEW_JOB, "ACTION": "up", "PR": str(p.number), "SHA": p.head_sha}
+            actions.append(Action("preview", t.key, t.id, pr=p.number, reason="new head", params=params))
 
     new: list[Ticket] = []
     for t in tickets:

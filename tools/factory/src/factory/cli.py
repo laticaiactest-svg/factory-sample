@@ -2,7 +2,7 @@
 
 factory poll --starts starts.json             (job factory-poll; LINEAR_API_KEY, GH_TOKEN)
 factory run --ticket FLA-1 --mode new          (job factory-run; + CLAUDE_CODE_OAUTH_TOKEN)
-factory comment --pr 11 --body-file x.md       (the preview stage posts the screenshots link)
+factory comment --pr 11 --body-file x.md       (post a text file as a PR comment)
 factory preview bundle --repo work/repo --pr 11 --sha <SHA> --out bundle.tar   (job factory-preview)
 factory preview up --pr 11 --sha <SHA> --bundle bundle.tar --out preview       (PREVIEW_BUCKET; GH_TOKEN)
 factory preview down --pr 11 | factory preview reap                          (factory-poll)
@@ -36,7 +36,13 @@ def day_usage(states: list[PrState], day: str) -> tuple[int, float]:
 
 
 def apply_actions(
-    actions: list[Action], linear, github, starts_file: Path, prs: dict[int, PrView], dry_run: bool = False
+    actions: list[Action],
+    linear,
+    github,
+    starts_file: Path,
+    prs: dict[int, PrView],
+    dry_run: bool = False,
+    preview_down=None,
 ) -> None:
     starts = []
     if dry_run:
@@ -57,6 +63,16 @@ def apply_actions(
             linear.comment(a.ticket_id, a.text)
         elif a.kind == "start":
             starts.append(a.params)
+        elif a.kind in ("preview", "preview_down"):
+            view = prs[a.pr]
+            if a.kind == "preview":
+                starts.append(a.params)  # factory-poll's Jenkinsfile starts params["JOB"]
+                view.state_comment.preview_sha = a.params["SHA"]
+            else:
+                print(f"terminated {preview_down(a.pr)} (PR {a.pr})")
+                view.state_comment.preview_sha = ""
+            if view.state_comment_id:
+                github.edit_comment(view.state_comment_id, render_state(view.state_comment))
     starts_file.write_text(json.dumps(starts))
 
 
@@ -75,8 +91,24 @@ def cmd_poll(args) -> int:
     actions = plan(
         tickets, list(prs.values()), free_slots(tickets, now=now), runs_today=runs, cost_today=cost, now=now
     )
-    apply_actions(actions, linear, github, Path(args.starts), prs, dry_run=args.dry_run)
+    previews = _previews_or_none()
+    apply_actions(
+        actions,
+        linear,
+        github,
+        Path(args.starts),
+        prs,
+        dry_run=args.dry_run,
+        preview_down=previews.down if previews else (lambda pr: []),
+    )
+    if previews and not args.dry_run:
+        print(f"reaped: {previews.reap()}")
     return 0
+
+
+def _previews_or_none():
+    """The poll's preview client, or None outside the dev controller (no PREVIEW_BUCKET)."""
+    return _previews() if os.environ.get("PREVIEW_BUCKET") else None
 
 
 def docker_agent(image: str, model: str, linear, ticket_key: str, timeout_s: int):
