@@ -1,0 +1,7 @@
+# k3s for the preview VM's offline install. Checksums from the release's sha256sum-<arch>.txt.
+# v1.37.2 (2026-11-03) matches the EKS clusters' Kubernetes 1.37. To upgrade: change all five lines in one PR.
+version = v1.37.2+k3s1
+k3s-amd64 = 265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda
+airgap-amd64 = 35a5af1e69b57b8b627a4f6b1c29ea104209b661067b8c97fd40dc3f860bfcd2
+k3s-arm64 = a779ccf1e5e2e33a62f5a29c2f1c0bbf99431e100579d4c10f0aa0742a6aa84b
+airgap-arm64 = ca384f1a77aa83024bd82ad26fa4774971adb038e656a3b5b9af926be445a442

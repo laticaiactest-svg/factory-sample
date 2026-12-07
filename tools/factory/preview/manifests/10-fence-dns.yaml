@@ -1,0 +1,17 @@
+# Copied from LynxMD/laticcino_ci@2c866ff k8s/aws-fence/coredns-custom.yaml (2026-12-07); unchanged except comments.
+# Cluster DNS answers "no such domain" for AWS's API domains, so a pod can't reach real AWS even through a
+# client that ignores AWS_ENDPOINT_URL*. k3s's CoreDNS imports *.server files from this ConfigMap
+# (https://docs.k3s.io/advanced#coredns-custom-configuration-imports). The preview VM has no AWS identity
+# anyway; this is the second wall. The fence check proves it: sts.amazonaws.com must not resolve in a pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  aws-fence.server: |
+    amazonaws.com:53 amazonaws.com.cn:53 api.aws:53 {
+        template ANY ANY {
+            rcode NXDOMAIN
+        }
+    }

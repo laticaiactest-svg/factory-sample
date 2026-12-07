@@ -3,6 +3,9 @@
 factory poll --starts starts.json             (job factory-poll; LINEAR_API_KEY, GH_TOKEN)
 factory run --ticket FLA-1 --mode new          (job factory-run; + CLAUDE_CODE_OAUTH_TOKEN)
 factory comment --pr 11 --body-file x.md       (the preview stage posts the screenshots link)
+factory preview bundle --repo work/repo --pr 11 --sha <SHA> --out bundle.tar   (job factory-preview)
+factory preview up --pr 11 --sha <SHA> --bundle bundle.tar --out preview       (PREVIEW_BUCKET; GH_TOKEN)
+factory preview down --pr 11 | factory preview reap                          (factory-poll)
 """
 
 import argparse
@@ -173,6 +176,65 @@ def cmd_comment(args) -> int:
     return 0
 
 
+def _previews():
+    import boto3
+
+    from factory.preview import Preview
+
+    region = os.environ.get("AWS_REGION", "us-east-1")
+    return Preview(
+        ec2=boto3.client("ec2", region_name=region),
+        s3=boto3.client("s3", region_name=region),
+        bucket=os.environ["PREVIEW_BUCKET"],
+    )
+
+
+def cmd_preview(args) -> int:
+    from factory import preview
+    from factory.preview_bundle import BundleSpec, build
+
+    if args.action == "bundle":
+        meta = build(
+            BundleSpec(
+                repo=Path(args.repo),
+                app=args.app,
+                out=Path(args.out),
+                pr=int(args.pr),
+                sha=args.sha,
+                arch=args.arch,
+                mirror=args.mirror,
+                probes=tuple(args.probe),
+            )
+        )
+        print(json.dumps(meta, indent=2))
+        return 0
+    previews = _previews()
+    if args.action == "down":
+        print(f"terminated: {previews.down(int(args.pr))}")
+        return 0
+    if args.action == "reap":
+        print(f"terminated: {previews.reap()}")
+        return 0
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        result = previews.up(pr=int(args.pr), sha=args.sha, bundle=args.bundle)
+    except preview.PreviewError as e:
+        result = preview.Result(False, {"status": "failed", "failed_step": str(e)})
+    preview.write_files(result, out)
+    text = preview.summary(result, args.sha)
+    (out / "summary.md").write_text(text)
+    (out / "result.json").write_text(
+        json.dumps({"ok": result.ok, "url": result.url, "instance": result.instance_id})
+    )
+    print(text)
+    if args.comment:
+        from factory.github import GitHub
+
+        GitHub().comment(int(args.pr), text)
+    return 0 if result.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="factory")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -191,8 +253,22 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("comment")
     c.add_argument("--pr", required=True)
     c.add_argument("--body-file", required=True)
+    pv = sub.add_parser("preview")
+    pv.add_argument("action", choices=["bundle", "up", "down", "reap"])
+    pv.add_argument("--pr", default="")
+    pv.add_argument("--sha", default="")
+    pv.add_argument("--repo", default="work/repo")
+    pv.add_argument("--app", default="notes-api")
+    pv.add_argument("--arch", default="amd64", choices=["amd64", "arm64"])
+    pv.add_argument(
+        "--mirror", default="", help="Prefix for Docker official images, e.g. <ECR>/ecr-public/docker/library"
+    )
+    pv.add_argument("--probe", action="append", default=[], help="host:port the fence check must not reach")
+    pv.add_argument("--bundle", default="bundle.tar")
+    pv.add_argument("--out", default="preview")
+    pv.add_argument("--comment", action="store_true", help="Post the summary on the PR")
     args = p.parse_args(argv)
-    return {"poll": cmd_poll, "run": cmd_run, "comment": cmd_comment}[args.cmd](args)
+    return {"poll": cmd_poll, "run": cmd_run, "comment": cmd_comment, "preview": cmd_preview}[args.cmd](args)
 
 
 if __name__ == "__main__":

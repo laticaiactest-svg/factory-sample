@@ -94,3 +94,18 @@ def test_dry_run_prints_the_plan_and_writes_nothing(tmp_path, capsys):
     assert json.loads(out.read_text()) == []  # a dry run starts nothing
     printed = capsys.readouterr().out
     assert "FLA-1" in printed and "start" in printed and "DRY RUN" in printed
+
+
+def test_preview_up_over_the_cap_writes_a_failed_summary(tmp_path, monkeypatch):
+    from factory import cli, preview
+
+    class Full:
+        def up(self, pr, sha, bundle):
+            raise preview.PreviewError("3 previews are live (pr-1, pr-2, pr-3); the cap is 3")
+
+    monkeypatch.setattr(cli, "_previews", lambda: Full())
+    rc = cli.main(["preview", "up", "--pr", "7", "--sha", "abc123def4567890", "--out", str(tmp_path)])
+    assert rc == 1
+    text = (tmp_path / "summary.md").read_text()
+    assert "3 previews are live" in text
+    assert json.loads((tmp_path / "result.json").read_text())["ok"] is False
