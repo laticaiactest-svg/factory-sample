@@ -1,0 +1,19 @@
+# Copied from LynxMD/laticcino_ci@2c866ff k8s/aws-fence/networkpolicy.yaml (2026-12-07); namespace changed from
+# lattica-dev to preview. Keeps every pod away from the EC2 instance metadata service. The launch template also
+# sets the metadata hop limit to 1, and the VM has no instance profile: three walls, one per mistake.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: no-instance-metadata
+  namespace: preview
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32

@@ -1,0 +1,24 @@
+# The fence check (risk R1): a pod next to the app tries to reach AWS and the dev network. bootstrap.sh replaces
+# __PROBES__ with meta.json's probes (host:port pairs, e.g. the Jenkins controller's private address).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fence-check
+  namespace: preview
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: check
+          image: factory-e2e:preview
+          imagePullPolicy: Never
+          command: ["sh", "-c", "python3 /preview/fence_check.py __PROBES__ > /results/fence.json"]
+          volumeMounts:
+            - {name: preview, mountPath: /preview, readOnly: true}
+            - {name: results, mountPath: /results}
+      volumes:
+        - {name: preview, hostPath: {path: /opt/preview, type: Directory}}
+        - {name: results, hostPath: {path: /opt/preview/results, type: Directory}}

@@ -1,0 +1,5 @@
+# The preview's namespace. The chart, the fence and the jobs all live here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: preview
