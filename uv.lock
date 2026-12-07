@@ -213,11 +213,15 @@ name = "factory"
 version = "0.1.0"
 source = { editable = "tools/factory" }
 dependencies = [
+    { name = "boto3" },
     { name = "check" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "check", editable = "tools/check" }]
+requires-dist = [
+    { name = "boto3", specifier = ">=1.35" },
+    { name = "check", editable = "tools/check" },
+]
 
 [[package]]
 name = "factory-sample"
