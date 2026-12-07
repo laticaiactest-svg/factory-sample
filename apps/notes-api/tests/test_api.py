@@ -61,3 +61,15 @@ def test_list_without_title_returns_all_notes():
 def test_filter_trims_spaces_around_title():
     titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": " milk "}).json()]
     assert titles == ["Buy milk"]
+
+
+def test_api_lists_oldest_first():
+    c = client()
+    c.post("/api/notes", json={"title": "First"})
+    c.post("/api/notes", json={"title": "Second"})
+    assert [n["title"] for n in c.get("/api/notes").json()] == ["First", "Second"]
+
+
+def test_page_renders_newest_note_first():
+    # The page reverses the API list (oldest first) so the newest note is on top.
+    assert "notes.slice().reverse()" in client().get("/").text
