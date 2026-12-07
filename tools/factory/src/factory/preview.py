@@ -167,6 +167,8 @@ def summary(result: Result, sha: str) -> str:
     lines = [f"### Preview of {sha[:12]}", ""]
     if result.url:
         lines.append(f"**URL (VPN):** {result.url}")
+    elif s.get("status") == "ready":
+        lines.append("**No preview:** the fence check found an open path; the VM was terminated.")
     else:
         lines.append(
             f"**No preview:** the bootstrap failed at *{s.get('failed_step', 'unknown')}*; the VM is gone."
