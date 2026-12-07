@@ -109,3 +109,51 @@ def test_preview_up_over_the_cap_writes_a_failed_summary(tmp_path, monkeypatch):
     text = (tmp_path / "summary.md").read_text()
     assert "3 previews are live" in text
     assert json.loads((tmp_path / "result.json").read_text())["ok"] is False
+
+
+def _view(number, sha="abc", preview_sha=""):
+    from factory.poll import PrView
+
+    return PrView(
+        number=number,
+        ticket="FLA-1",
+        branch="b",
+        head_sha=sha,
+        state="open",
+        merged=False,
+        mergeable=True,
+        failed_checks=[],
+        pending_checks=False,
+        reviews=[],
+        approved=False,
+        human_commit=False,
+        state_comment=PrState(ticket="FLA-1", preview_sha=preview_sha),
+        state_comment_id=55,
+    )
+
+
+def test_apply_a_preview_starts_the_job_and_records_the_sha(tmp_path):
+    lin, gh = Rec(), Rec()
+    out = tmp_path / "starts.json"
+    params = {"JOB": "factory/factory-preview", "ACTION": "up", "PR": "7", "SHA": "abc"}
+    apply_actions([Action("preview", "FLA-1", "id1", pr=7, params=params)], lin, gh, out, prs={7: _view(7)})
+    assert json.loads(out.read_text()) == [params]
+    edit = next(c for c in gh.calls if c[0] == "edit")
+    assert edit[1] == 55 and '"preview_sha": "abc"' in edit[2]
+
+
+def test_apply_a_preview_down_terminates_and_forgets_the_sha(tmp_path):
+    lin, gh = Rec(), Rec()
+    downs = []
+    view = _view(7, preview_sha="abc")
+    apply_actions(
+        [Action("preview_down", "FLA-1", "id1", pr=7)],
+        lin,
+        gh,
+        tmp_path / "s.json",
+        prs={7: view},
+        preview_down=lambda pr: downs.append(pr) or ["i-1"],
+    )
+    assert downs == [7]
+    assert view.state_comment.preview_sha == ""
+    assert any(c[0] == "edit" and '"preview_sha": ""' in c[2] for c in gh.calls)

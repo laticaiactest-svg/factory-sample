@@ -18,6 +18,7 @@ class PrState:
     handled_conflict_sha: str = ""
     runs: list = field(default_factory=list)
     handed_over: bool = False
+    preview_sha: str = ""  # the head commit whose preview VM runs now; "" when none
 
     def add_run(self, mode: str, cost: float, build: str, at: str) -> None:
         self.runs.append({"mode": mode, "cost": round(cost, 4), "build": build, "at": at})
