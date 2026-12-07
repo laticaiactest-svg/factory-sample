@@ -71,6 +71,10 @@ PY
 trap finish EXIT
 
 step "install k3s"
+# Pods never reach the metadata service, which holds this VM's user data (the presigned URLs). The
+# NetworkPolicy in manifests/ did not stop a TCP connection on EC2 (first preview, 2026-12-07); the raw table
+# drops the packets before any k3s rule sees them. 10.42.0.0/16 is k3s's pod range.
+iptables -t raw -I PREROUTING -s 10.42.0.0/16 -d 169.254.169.254/32 -j DROP
 install -m 0755 k3s /usr/local/bin/k3s
 ln -sf k3s /usr/local/bin/kubectl
 mkdir -p /var/lib/rancher/k3s/agent/images /var/lib/rancher/k3s/server/manifests

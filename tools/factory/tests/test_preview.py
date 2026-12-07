@@ -246,3 +246,12 @@ def test_summary_names_what_was_real_the_fence_and_the_tests():
     assert "Fence" in text and "blocked" in text
     assert "UI tests passed" in text
     assert "4.0 min" in text
+
+
+def test_summary_of_an_open_fence_names_the_fence_not_the_bootstrap():
+    bad = GOOD | {
+        "fence": {"passed": False, "checks": [{"name": "instance metadata", "result": "open", "detail": ""}]}
+    }
+    text = preview.summary(make(results=bad).up(pr=7, sha=SHA, bundle="bundle.tar"), SHA)
+    assert "fence check found an open path" in text
+    assert "bootstrap failed" not in text
