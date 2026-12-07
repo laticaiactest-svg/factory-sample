@@ -1,4 +1,4 @@
-"""factory preview up/down/reap against fake EC2 and S3 clients: no cloud call in the tests."""
+"""factory preview (stage A) against fake EC2 and S3 clients: no cloud call in the tests."""
 
 import io
 import json
@@ -10,37 +10,48 @@ from factory import preview
 from factory.preview import Preview, PreviewError
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+RUN = "20261207T120000Z"
+KEY = "ticket-fla-4"
 SHA = "abc123def4567890abc123def4567890abc12345"
-RUN = "20261207T120000Z"  # NOW as a run id: each launch gets its own folder
+BUCKET = "latica-factory-preview"
 
 
 class FakeEc2:
     def __init__(self, instances=None):
-        self.instances = instances or []  # dicts: id, pr, sha, state, launched
+        self.instances = instances or []  # dicts: id, key, run, state, launched
         self.calls = []
 
     def describe_instances(self, Filters):
-        self.calls.append(("describe", Filters))
         wanted = {f["Name"]: f["Values"] for f in Filters}
-        found = []
-        for i in self.instances:
-            if i["state"] not in wanted.get("instance-state-name", [i["state"]]):
-                continue
-            if "tag:latica:factory-preview" in wanted and i["pr"] not in wanted["tag:latica:factory-preview"]:
-                if wanted["tag:latica:factory-preview"] != ["*"]:
-                    continue
-            found.append(
-                {
-                    "InstanceId": i["id"],
-                    "LaunchTime": i["launched"],
-                    "PrivateIpAddress": "10.40.16.9",
-                    "Tags": [{"Key": "latica:factory-preview", "Value": i["pr"]}],
-                }
-            )
+        keys = wanted.get(f"tag:{preview.TAG}", ["*"])
+        found = [
+            {
+                "InstanceId": i["id"],
+                "LaunchTime": i["launched"],
+                "PrivateIpAddress": "10.40.16.9",
+                "Tags": [
+                    {"Key": preview.TAG, "Value": i["key"]},
+                    {"Key": preview.RUN_TAG, "Value": i["run"]},
+                ],
+            }
+            for i in self.instances
+            if i["state"] in wanted.get("instance-state-name", [i["state"]])
+            and (keys == ["*"] or i["key"] in keys)
+        ]
         return {"Reservations": [{"Instances": found}] if found else []}
 
     def run_instances(self, **kwargs):
         self.calls.append(("run", kwargs))
+        tags = {t["Key"]: t["Value"] for t in kwargs["TagSpecifications"][0]["Tags"]}
+        self.instances.append(
+            {
+                "id": "i-new",
+                "key": tags[preview.TAG],
+                "run": tags[preview.RUN_TAG],
+                "state": "pending",
+                "launched": NOW,
+            }
+        )
         return {"Instances": [{"InstanceId": "i-new", "PrivateIpAddress": "10.40.16.20"}]}
 
     def terminate_instances(self, InstanceIds):
@@ -50,182 +61,230 @@ class FakeEc2:
                 i["state"] = "shutting-down"
 
     def kinds(self):
-        return [c[0] for c in self.calls if c[0] != "describe"]
+        return [c[0] for c in self.calls]
 
 
 class FakeS3:
     def __init__(self):
         self.objects = {}
-        self.uploads = []
 
     def upload_file(self, Filename, Bucket, Key):
-        self.uploads.append((Filename, Bucket, Key))
-        self.objects[Key] = b"bundle"
+        self.objects[Key] = b"tar"
 
-    def generate_presigned_url(self, ClientMethod, Params, ExpiresIn):
-        return (
-            f"https://s3.example/{ClientMethod}/{Params['Key']}?X-Amz-Signature=x&X-Amz-Expires={ExpiresIn}"
-        )
-
-    def list_objects_v2(self, Bucket, Prefix):
-        return {"KeyCount": sum(1 for k in self.objects if k.startswith(Prefix))}
+    def put_object(self, Bucket, Key, Body, **kw):
+        self.objects[Key] = Body if isinstance(Body, bytes) else Body.encode()
 
     def get_object(self, Bucket, Key):
         return {"Body": io.BytesIO(self.objects[Key])}
 
+    def list_objects_v2(self, Bucket, Prefix):
+        return {"KeyCount": sum(1 for k in self.objects if k.startswith(Prefix))}
 
-def results_tar(status: dict) -> bytes:
+    def generate_presigned_url(self, ClientMethod, Params, ExpiresIn):
+        return f"https://s3/{ClientMethod}/{Params['Key']}?ttl={ExpiresIn}"
+
+    def inbox(self, key=KEY, run=RUN):
+        return json.loads(self.objects[preview.paths(key, run)["inbox"]])
+
+
+def results_tar(status):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         data = json.dumps(status).encode()
         info = tarfile.TarInfo("status.json")
         info.size = len(data)
         tar.addfile(info, io.BytesIO(data))
-    buf.seek(0)
-    return buf.read()
+    return buf.getvalue()
 
 
 GOOD = {
     "status": "ready",
     "fidelity": "real: Postgres 17 · stand-in: S3 (versitygw)",
-    "timings": {"total": 241},
+    "timings": {"total": 75},
     "fence": {"passed": True, "checks": [{"name": "internet", "result": "blocked", "detail": ""}]},
     "e2e": {"exit_code": 0},
 }
 
 
-def make(ec2=None, s3=None, results=None, sleeps=None):
-    s3 = s3 or FakeS3()
+def make(ec2=None, s3=None, vm=None, sleeps=None):
+    """`vm` plays the VM: on each sleep it answers the generation the inbox names with that status."""
+    s3 = s3 if s3 is not None else FakeS3()
     slept = sleeps if sleeps is not None else []
 
     def sleep(seconds):
         slept.append(seconds)
-        if results is not None:
-            s3.objects[preview.keys(7, SHA, RUN)["results"]] = results_tar(results)
+        if vm is not None:
+            g = s3.inbox()["generation"]
+            s3.objects[preview.paths(KEY, RUN)["results"](g)] = results_tar(vm | {"generation": g})
 
-    return Preview(
-        ec2=ec2 or FakeEc2(), s3=s3, bucket="latica-factory-preview", now=lambda: NOW, sleep=sleep, wait_s=60
-    )
-
-
-def test_keys_use_the_pr_a_short_sha_and_the_run():
-    k = preview.keys(7, SHA, RUN)
-    assert k["bundle"] == f"previews/pr-7/abc123def456/{RUN}/bundle.tar"
-    assert k["results"] == f"previews/pr-7/abc123def456/{RUN}/results.tar.gz"
+    return Preview(ec2=ec2 or FakeEc2(), s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60)
 
 
-def test_results_of_an_earlier_run_of_the_same_commit_are_never_read():
-    """factory-preview #2 read #1's results for the same PR and SHA, and terminated its own new VM."""
-    s3 = FakeS3()
-    s3.objects[preview.keys(7, SHA, "20261207T110000Z")["results"]] = results_tar(GOOD)
+def live_vm():
+    return FakeEc2([{"id": "i-live", "key": KEY, "run": RUN, "state": "running", "launched": NOW}])
+
+
+def started(s3=None):
+    """A VM that start() launched: its desired state and inbox are in S3."""
+    s3 = s3 if s3 is not None else FakeS3()
     ec2 = FakeEc2()
-    result = make(ec2=ec2, s3=s3, results=None).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert result.status["failed_step"] == "no results in time"
+    make(ec2=ec2, s3=s3).start(KEY, "base.tar", base_images=["postgres:17"])
+    return ec2, s3
 
 
-def test_user_data_downloads_the_bundle_and_runs_its_bootstrap():
-    text = preview.user_data("https://s3/get?a=1&b=2", "https://s3/put?a=1&b=2")
-    assert text.startswith("#!/bin/bash")
-    assert "'https://s3/get?a=1&b=2'" in text  # quoted: the & must not end the command
-    assert "bootstrap.sh" in text
-    assert len(text.encode()) < 16 * 1024
+# --- keys and user data ---------------------------------------------------------------------------------------
 
 
-def test_up_terminates_the_old_preview_of_the_pr_first():
-    ec2 = FakeEc2([{"id": "i-old", "pr": "pr-7", "sha": "x", "state": "running", "launched": NOW}])
-    p = make(ec2=ec2, results=GOOD)
-    p.up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert ec2.kinds()[:2] == ["terminate", "run"]
-    assert ec2.calls[1] == ("terminate", ["i-old"]) or ("terminate", ["i-old"]) in ec2.calls
+def test_a_vm_key_names_the_ticket_or_the_pr():
+    assert preview.vm_key(ticket="FLA-4") == "ticket-fla-4"
+    assert preview.vm_key(pr=11) == "pr-11"
 
 
-def test_up_launches_from_the_template_with_tags_and_no_identity():
-    ec2 = FakeEc2()
-    s3 = FakeS3()
-    make(ec2=ec2, s3=s3, results=GOOD).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert s3.uploads == [
-        ("bundle.tar", "latica-factory-preview", f"previews/pr-7/abc123def456/{RUN}/bundle.tar")
-    ]
+def test_paths_put_each_vm_run_in_its_own_folder():
+    p = preview.paths(KEY, RUN)
+    assert p["base"] == f"previews/{KEY}/{RUN}/base.tar"
+    assert p["inbox"] == f"previews/{KEY}/{RUN}/inbox.json"
+    assert p["payload"](3) == f"previews/{KEY}/{RUN}/payload-3.tar"
+    assert p["results"](3) == f"previews/{KEY}/{RUN}/results-3.tar.gz"
+
+
+def test_user_data_downloads_the_base_and_starts_with_the_inbox():
+    text = preview.user_data("https://s3/get?a=1&b=2", "https://s3/inbox?a=1&b=2")
+    assert "'https://s3/get?a=1&b=2'" in text and "INBOX_URL='https://s3/inbox?a=1&b=2'" in text
+    assert "bootstrap.sh" in text and len(text.encode()) < 16 * 1024
+
+
+# --- start ----------------------------------------------------------------------------------------------------
+
+
+def test_start_launches_from_the_template_with_the_key_and_run_tags_and_no_identity():
+    ec2, s3 = started()
     run = next(c[1] for c in ec2.calls if c[0] == "run")
     assert run["LaunchTemplate"] == {"LaunchTemplateName": preview.LAUNCH_TEMPLATE, "Version": "$Default"}
-    assert run["MinCount"] == run["MaxCount"] == 1
     assert "IamInstanceProfile" not in run
-    tags = {t["Key"]: t["Value"] for spec in run["TagSpecifications"] for t in spec["Tags"]}
-    assert tags["latica:factory-preview"] == "pr-7"
-    assert tags["latica:sha"] == SHA
-    assert {spec["ResourceType"] for spec in run["TagSpecifications"]} == {"instance", "volume"}
-    assert "bootstrap.sh" in run["UserData"]
+    tags = {t["Key"]: t["Value"] for t in run["TagSpecifications"][0]["Tags"]}
+    assert tags[preview.TAG] == KEY and tags[preview.RUN_TAG] == RUN
+    assert {s["ResourceType"] for s in run["TagSpecifications"]} == {"instance", "volume"}
+    assert f"previews/{KEY}/{RUN}/base.tar" in s3.objects
 
 
-def test_up_refuses_over_the_cap_of_live_previews():
-    others = [
-        {"id": f"i-{n}", "pr": f"pr-{n}", "sha": "x", "state": "running", "launched": NOW} for n in (1, 2, 3)
-    ]
-    ec2 = FakeEc2(others)
-    with pytest.raises(PreviewError, match="3 previews"):
-        make(ec2=ec2).up(pr=7, sha=SHA, bundle="bundle.tar")
+def test_start_writes_generation_0_into_the_inbox():
+    _, s3 = started()
+    box = s3.inbox()
+    assert box["generation"] == 0 and box["payload"] == "" and box["stop"] is False
+    assert box["results"].startswith(f"https://s3/put_object/previews/{KEY}/{RUN}/results-0")
+    assert box["next"].startswith(f"https://s3/get_object/previews/{KEY}/{RUN}/inbox.json")
+
+
+def test_start_reuses_a_live_vm_of_the_same_key():
+    ec2 = live_vm()
+    vm = make(ec2=ec2).start(KEY, "base.tar", base_images=[])
+    assert vm.instance_id == "i-live"
     assert "run" not in ec2.kinds()
 
 
-def test_up_returns_the_results_and_the_url():
-    result = make(results=GOOD).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert result.ok
-    assert result.url == "http://10.40.16.20:30080"
-    assert result.status["fidelity"].startswith("real: Postgres 17")
-
-
-def test_a_failed_bootstrap_terminates_the_vm():
-    ec2 = FakeEc2()
-    result = make(ec2=ec2, results={"status": "failed", "failed_step": "app ready", "timings": {}}).up(
-        pr=7, sha=SHA, bundle="bundle.tar"
+def test_start_refuses_over_the_cap():
+    ec2 = FakeEc2(
+        [
+            {"id": f"i-{n}", "key": f"pr-{n}", "run": RUN, "state": "running", "launched": NOW}
+            for n in (1, 2, 3)
+        ]
     )
-    assert not result.ok
-    assert ("terminate", ["i-new"]) in ec2.calls
+    with pytest.raises(PreviewError, match="3 previews"):
+        make(ec2=ec2).start(KEY, "base.tar", base_images=[])
+    assert "run" not in ec2.kinds()
+
+
+# --- deploy ---------------------------------------------------------------------------------------------------
+
+
+def test_deploy_writes_the_next_generation_and_returns_its_results():
+    ec2, s3 = started()
+    result = make(ec2=ec2, s3=s3, vm=GOOD).deploy(KEY, "payload.tar")
+    assert result.ok and result.url == "http://10.40.16.9:30080"
+    assert s3.inbox()["generation"] == 1
+    assert s3.inbox()["payload"].startswith(f"https://s3/get_object/previews/{KEY}/{RUN}/payload-1.tar")
+    assert f"previews/{KEY}/{RUN}/payload-1.tar" in s3.objects
+
+
+def test_each_deploy_is_a_new_generation():
+    ec2, s3 = started()
+    p = make(ec2=ec2, s3=s3, vm=GOOD)
+    p.deploy(KEY, "payload.tar")
+    p.deploy(KEY, "payload.tar")
+    assert s3.inbox()["generation"] == 2
+
+
+def test_deploy_without_a_vm_fails():
+    with pytest.raises(PreviewError, match="no preview VM"):
+        make().deploy(KEY, "payload.tar")
+
+
+def test_the_base_images_come_back_for_the_payload():
+    ec2, s3 = started()
+    assert make(ec2=ec2, s3=s3).base_images(KEY) == ["postgres:17"]
 
 
 def test_an_open_fence_terminates_the_vm():
-    ec2 = FakeEc2()
+    ec2, s3 = started()
     bad = GOOD | {
         "fence": {"passed": False, "checks": [{"name": "internet", "result": "open", "detail": ""}]}
     }
-    result = make(ec2=ec2, results=bad).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert not result.ok
-    assert ("terminate", ["i-new"]) in ec2.calls
+    result = make(ec2=ec2, s3=s3, vm=bad).deploy(KEY, "payload.tar")
+    assert not result.ok and ("terminate", ["i-new"]) in ec2.calls
 
 
-def test_failed_e2e_tests_keep_the_vm_for_the_reviewer():
-    ec2 = FakeEc2()
-    result = make(ec2=ec2, results=GOOD | {"e2e": {"exit_code": 1}}).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert not result.ok
-    assert "terminate" not in ec2.kinds()
+def test_a_failed_boot_terminates_the_vm():
+    ec2, s3 = started()
+    boot = {"generation": 0, "status": "failed", "failed_step": "k3s ready", "timings": {}}
+
+    def sleep(seconds):
+        s3.objects[preview.paths(KEY, RUN)["results"](1)] = results_tar(boot)
+
+    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60)
+    result = p.deploy(KEY, "payload.tar")
+    assert not result.ok and ("terminate", ["i-new"]) in ec2.calls
+    assert "boot" in result.status["failed_step"]
 
 
-def test_no_results_before_the_limit_terminates_the_vm():
-    ec2 = FakeEc2()
+def test_a_failed_deploy_or_failed_ui_tests_keep_the_vm():
+    for status in (
+        GOOD | {"e2e": {"exit_code": 1}},
+        {"status": "failed", "failed_step": "app ready", "timings": {}},
+    ):
+        ec2, s3 = started()
+        result = make(ec2=ec2, s3=s3, vm=status).deploy(KEY, "payload.tar")
+        assert not result.ok
+        assert "terminate" not in ec2.kinds()
+
+
+def test_no_results_in_time_terminates_the_vm():
+    ec2, s3 = started()
     sleeps = []
-    result = make(ec2=ec2, results=None, sleeps=sleeps).up(pr=7, sha=SHA, bundle="bundle.tar")
-    assert not result.ok
+    result = make(ec2=ec2, s3=s3, sleeps=sleeps).deploy(KEY, "payload.tar")
     assert result.status["failed_step"] == "no results in time"
-    assert ("terminate", ["i-new"]) in ec2.calls
-    assert sum(sleeps) >= 60
+    assert ("terminate", ["i-new"]) in ec2.calls and sum(sleeps) >= 60
 
 
-def test_down_terminates_every_vm_of_the_pr():
+# --- refresh, down, reap --------------------------------------------------------------------------------------
+
+
+def test_refresh_re_signs_the_inbox_of_every_live_vm_and_keeps_its_generation():
+    ec2, s3 = started()
+    make(ec2=ec2, s3=s3, vm=GOOD).deploy(KEY, "payload.tar")
+    s3.objects[preview.paths(KEY, RUN)["inbox"]] = b'{"stale": true}'
+    assert make(ec2=ec2, s3=s3).refresh() == [KEY]
+    assert s3.inbox()["generation"] == 1
+
+
+def test_down_terminates_every_vm_of_the_key():
     ec2 = FakeEc2(
         [
-            {"id": "i-a", "pr": "pr-7", "sha": "x", "state": "running", "launched": NOW},
-            {"id": "i-b", "pr": "pr-7", "sha": "y", "state": "pending", "launched": NOW},
-            {"id": "i-c", "pr": "pr-8", "sha": "z", "state": "running", "launched": NOW},
+            {"id": "i-a", "key": KEY, "run": RUN, "state": "running", "launched": NOW},
+            {"id": "i-b", "key": "pr-8", "run": RUN, "state": "running", "launched": NOW},
         ]
     )
-    assert make(ec2=ec2).down(pr=7) == ["i-a", "i-b"]
-    assert ec2.calls[-1] == ("terminate", ["i-a", "i-b"])
-
-
-def test_down_without_a_vm_does_nothing():
-    ec2 = FakeEc2()
-    assert make(ec2=ec2).down(pr=7) == []
-    assert "terminate" not in ec2.kinds()
+    assert make(ec2=ec2).down(KEY) == ["i-a"]
 
 
 def test_reap_terminates_previews_older_than_7_days():
@@ -233,15 +292,15 @@ def test_reap_terminates_previews_older_than_7_days():
         [
             {
                 "id": "i-old",
-                "pr": "pr-1",
-                "sha": "x",
+                "key": "pr-1",
+                "run": RUN,
                 "state": "running",
                 "launched": NOW - timedelta(days=8),
             },
             {
                 "id": "i-new",
-                "pr": "pr-2",
-                "sha": "y",
+                "key": "pr-2",
+                "run": RUN,
                 "state": "running",
                 "launched": NOW - timedelta(days=1),
             },
@@ -250,20 +309,26 @@ def test_reap_terminates_previews_older_than_7_days():
     assert make(ec2=ec2).reap() == ["i-old"]
 
 
-def test_summary_names_what_was_real_the_fence_and_the_tests():
-    result = make(results=GOOD).up(pr=7, sha=SHA, bundle="bundle.tar")
+def test_live_keys_lists_the_keys_of_running_vms():
+    assert make(ec2=live_vm()).live_keys() == {KEY}
+
+
+# --- the PR comment -------------------------------------------------------------------------------------------
+
+
+def test_summary_names_the_url_what_was_real_the_fence_and_the_tests():
+    ec2, s3 = started()
+    result = make(ec2=ec2, s3=s3, vm=GOOD).deploy(KEY, "payload.tar")
     text = preview.summary(result, SHA)
-    assert "http://10.40.16.20:30080" in text
-    assert "real: Postgres 17" in text
-    assert "Fence" in text and "blocked" in text
-    assert "UI tests passed" in text
-    assert "4.0 min" in text
+    assert "http://10.40.16.9:30080" in text and "real: Postgres 17" in text
+    assert "Fence" in text and "blocked" in text and "UI tests passed" in text
+    assert "1.2 min" in text
 
 
-def test_summary_of_an_open_fence_names_the_fence_not_the_bootstrap():
+def test_summary_of_an_open_fence_names_the_fence():
+    ec2, s3 = started()
     bad = GOOD | {
         "fence": {"passed": False, "checks": [{"name": "instance metadata", "result": "open", "detail": ""}]}
     }
-    text = preview.summary(make(results=bad).up(pr=7, sha=SHA, bundle="bundle.tar"), SHA)
-    assert "fence check found an open path" in text
-    assert "bootstrap failed" not in text
+    text = preview.summary(make(ec2=ec2, s3=s3, vm=bad).deploy(KEY, "payload.tar"), SHA)
+    assert "fence check found an open path" in text and "bootstrap failed" not in text

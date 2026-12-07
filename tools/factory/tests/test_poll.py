@@ -210,54 +210,36 @@ def test_the_stuck_check_frees_the_slot_in_the_same_poll():
     assert ("start", "FLA-1") in [(a.kind, a.ticket) for a in actions]
 
 
-# --- previews (Factory Preview Prototype, step 5) -------------------------------------------------------------
+# --- previews (stage A: factory-run starts and deploys; the poll only removes) ----------------------------------
 
 
 def previews(actions):
-    return [a for a in actions if a.kind in ("preview", "preview_down")]
+    return [a for a in actions if a.kind.startswith("preview")]
 
 
-def test_an_open_pr_with_a_new_head_gets_a_preview():
+def test_the_poll_never_starts_a_preview_itself():
+    """factory-run starts the VM when the agent starts and deploys when the PR is ready."""
     actions = plan([ticket("FLA-1", {"factory-review"})], [pr(7, "FLA-1", head_sha="abc")], free_slots=0)
-    (p,) = previews(actions)
-    assert p.kind == "preview" and p.pr == 7
-    assert p.params == {"JOB": "factory/factory-preview", "ACTION": "up", "PR": "7", "SHA": "abc"}
-
-
-def test_a_head_already_previewed_gets_no_new_preview():
-    state = PrState(ticket="FLA-1", preview_sha="abc")
-    actions = plan(
-        [ticket("FLA-1", {"factory-review"})], [pr(7, "FLA-1", head_sha="abc", state_comment=state)], 0
-    )
     assert previews(actions) == []
 
 
-def test_no_preview_while_the_factory_still_works_on_the_pr():
-    running = plan([ticket("FLA-1", {"factory-running"})], [pr(7, "FLA-1")], free_slots=2)
-    rework = plan(
-        [ticket("FLA-1", {"factory-review"})],
-        [pr(7, "FLA-1", reviews=[{"id": 1, "state": "CHANGES_REQUESTED", "user": "a", "commit_id": "x"}])],
-        free_slots=2,
-    )
-    assert previews(running) == [] and previews(rework) == []
-
-
-def test_no_preview_for_a_pr_a_person_took_over():
-    state = PrState(ticket="FLA-1", handed_over=True)
-    actions = plan([ticket("FLA-1", {"factory-review"})], [pr(7, "FLA-1", state_comment=state)], free_slots=2)
-    assert previews(actions) == []
-
-
-def test_a_merged_or_closed_pr_loses_its_preview_once():
-    state = PrState(ticket="FLA-1", preview_sha="abc")
+def test_a_closed_or_merged_pr_loses_its_live_preview():
     for kw in (dict(merged=True, state="closed"), dict(state="closed")):
-        actions = plan([ticket("FLA-1", {"factory-review"})], [pr(7, "FLA-1", state_comment=state, **kw)], 0)
+        actions = plan(
+            [ticket("FLA-1", {"factory-review"})],
+            [pr(7, "FLA-1", **kw)],
+            free_slots=0,
+            live_previews={"ticket-fla-1"},
+        )
         (p,) = previews(actions)
-        assert (p.kind, p.pr) == ("preview_down", 7)
-    gone = PrState(ticket="FLA-1", preview_sha="")
-    actions = plan(
-        [ticket("FLA-1", {"factory-merged"})],
-        [pr(7, "FLA-1", merged=True, state="closed", state_comment=gone)],
-        0,
-    )
+        assert (p.kind, p.params) == ("preview_down", {"KEY": "ticket-fla-1"})
+
+
+def test_a_closed_pr_without_a_live_preview_removes_nothing():
+    actions = plan([ticket("FLA-1", {"factory-merged"})], [pr(7, "FLA-1", merged=True, state="closed")], 0)
+    assert previews(actions) == []
+
+
+def test_an_open_pr_keeps_its_preview():
+    actions = plan([ticket("FLA-1", {"factory-review"})], [pr(7, "FLA-1")], 0, live_previews={"ticket-fla-1"})
     assert previews(actions) == []

@@ -1,0 +1,158 @@
+"""The program on the preview VM: it reads its inbox through a presigned URL and deploys each new generation once."""
+
+import json
+
+from factory.vm_agent import Agent, deploy_generation
+
+
+def inbox(generation, payload="", stop=False, n=1):
+    return json.dumps(
+        {
+            "generation": generation,
+            "payload": payload,
+            "results": f"https://s3/put/results-{generation}?n={n}",
+            "next": f"https://s3/get/inbox?n={n}",
+            "stop": stop,
+        }
+    ).encode()
+
+
+class World:
+    """Fake S3 and fake deploys: the inbox the VM reads, the uploads it makes."""
+
+    def __init__(self, inboxes):
+        self.inboxes = list(inboxes)
+        self.read_urls = []
+        self.puts = []
+        self.deploys = []
+
+    def fetch(self, url):
+        self.read_urls.append(url)
+        return self.inboxes.pop(0) if self.inboxes else None
+
+    def put(self, url, path):
+        self.puts.append((url, path))
+
+    def deploy(self, generation, payload_url):
+        self.deploys.append((generation, payload_url))
+        return f"/opt/preview/gen-{generation}/results.tar.gz"
+
+
+def agent(world, boot="/opt/preview/boot/results.tar.gz"):
+    return Agent(
+        inbox_url="https://s3/get/inbox?n=0",
+        fetch=world.fetch,
+        put=world.put,
+        deploy=world.deploy,
+        sleep=lambda s: None,
+        boot_results=boot,
+    )
+
+
+def test_the_boot_results_go_to_generation_0_once():
+    world = World([inbox(0, n=1), inbox(0, n=2)])
+    a = agent(world)
+    a.step()
+    a.step()
+    assert world.puts == [("https://s3/put/results-0?n=1", "/opt/preview/boot/results.tar.gz")]
+    assert world.deploys == []
+
+
+def test_each_new_generation_deploys_once_and_uploads_its_results():
+    world = World(
+        [inbox(0), inbox(1, "https://s3/get/payload-1"), inbox(1, "https://s3/get/payload-1"), inbox(2, "p2")]
+    )
+    a = agent(world)
+    for _ in range(4):
+        a.step()
+    assert world.deploys == [(1, "https://s3/get/payload-1"), (2, "p2")]
+    assert ("https://s3/put/results-1?n=1", "/opt/preview/gen-1/results.tar.gz") in world.puts
+
+
+def test_the_agent_follows_the_fresh_inbox_url():
+    """The poll re-signs the inbox; each copy names the URL for the next read, so the VM never holds a key."""
+    world = World([inbox(0, n=7)])
+    a = agent(world)
+    a.step()
+    a.step()
+    assert world.read_urls == ["https://s3/get/inbox?n=0", "https://s3/get/inbox?n=7"]
+
+
+def test_an_unreadable_inbox_keeps_the_last_url():
+    world = World([inbox(0, n=3)])
+    a = agent(world)
+    a.step()
+    assert a.step() is True  # the next read fails (an expired URL): no crash
+    assert world.read_urls[-1] == "https://s3/get/inbox?n=3"
+
+
+def test_stop_ends_the_loop():
+    world = World([inbox(0), inbox(0, stop=True)])
+    a = agent(world)
+    assert a.step() is True
+    assert a.step() is False
+
+
+def test_a_late_vm_skips_the_boot_report_and_deploys():
+    """The run job may queue generation 1 before the VM finished booting."""
+    world = World([inbox(1, "p1")])
+    agent(world).step()
+    assert world.deploys == [(1, "p1")]
+    assert [u for u, _ in world.puts] == ["https://s3/put/results-1?n=1"]
+
+
+# --- one deploy ---------------------------------------------------------------------------------------------
+
+
+class Shell:
+    def __init__(self, fail_on=""):
+        self.cmds = []
+        self.fail_on = fail_on
+
+    def __call__(self, cmd, check=True):
+        self.cmds.append(cmd)
+        return 1 if self.fail_on and self.fail_on in cmd else 0
+
+
+def test_a_deploy_resets_the_namespace_then_applies_the_app_and_runs_the_checks(tmp_path):
+    sh = Shell()
+    gen = tmp_path / "gen-3"
+    (gen / "images").mkdir(parents=True)
+    (gen / "images" / "00.tar").write_bytes(b"x")
+    (gen / "meta.json").write_text(
+        json.dumps({"app": "notes-api", "fidelity": "real: Postgres", "probes": []})
+    )
+    status = deploy_generation(3, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
+    joined = "\n".join(sh.cmds)
+    order = [
+        "ctr -n k8s.io images import",
+        "delete namespace preview",
+        "apply -f",
+        "apply -n preview -f",
+        "rollout status deploy/notes-api",
+        "fence-check",
+        "e2e",
+    ]
+    positions = [joined.index(step) for step in order]
+    assert positions == sorted(positions)
+    assert status["status"] == "ready" and status["generation"] == 3
+    assert status["fidelity"] == "real: Postgres"
+
+
+def test_a_deploy_that_never_gets_ready_reports_the_step(tmp_path):
+    sh = Shell(fail_on="rollout status")
+    gen = tmp_path / "gen-4"
+    gen.mkdir()
+    (gen / "meta.json").write_text(json.dumps({"app": "notes-api", "fidelity": "", "probes": []}))
+    status = deploy_generation(4, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
+    assert status["status"] == "failed"
+    assert status["failed_step"] == "app ready"
+    assert not any("e2e" in c for c in sh.cmds)
+
+
+def test_a_failed_boot_reports_to_whatever_generation_waits():
+    """The run job may already wait for generation 1; a failed boot must answer there, or the job waits 15 minutes."""
+    world = World([None, inbox(1, "p1")])
+    assert agent(world).report_boot_only(attempts=3) is True
+    assert world.puts == [("https://s3/put/results-1?n=1", "/opt/preview/boot/results.tar.gz")]
+    assert world.deploys == []

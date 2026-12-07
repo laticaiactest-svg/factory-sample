@@ -1,7 +1,7 @@
 """The bundle: everything the preview VM needs, because the VM has no internet and no AWS identity."""
 
 import pytest
-from factory.preview_bundle import BundleError, fidelity_line, images_in, pull_source
+from factory.preview_bundle import BundleError, fidelity_line, images_in, payload_images, pull_source
 
 RENDERED = """
 ---
@@ -60,3 +60,11 @@ def test_the_preview_files_are_found():
     assert (PREVIEW_DIR / "bootstrap.sh").is_file()
     lock = read_lock(PREVIEW_DIR / "k3s.lock")
     assert set(lock) == {"version", "k3s-amd64", "airgap-amd64", "k3s-arm64", "airgap-arm64"}
+
+
+def test_a_payload_carries_the_app_and_only_the_images_the_base_lacks():
+    rendered = ["notes-api:preview", "postgres:17", "redis:8"]
+    assert payload_images(rendered, ["postgres:17", "versity/versitygw:v1.11.0"]) == [
+        "notes-api:preview",
+        "redis:8",
+    ]
