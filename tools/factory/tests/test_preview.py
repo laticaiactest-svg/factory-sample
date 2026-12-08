@@ -106,18 +106,26 @@ GOOD = {
 }
 
 
-def make(ec2=None, s3=None, vm=None, sleeps=None):
-    """`vm` plays the VM: on each sleep it answers the generation the inbox names with that status."""
+BOOTED = {"generation": 0, "status": "ready", "timings": {"boot": 95}}
+
+
+def make(ec2=None, s3=None, vm=None, sleeps=None, boot=True):
+    """`vm` plays the VM: on each sleep it reports its boot (when `boot`), then answers the generation the inbox
+    names with that status."""
     s3 = s3 if s3 is not None else FakeS3()
     slept = sleeps if sleeps is not None else []
 
     def sleep(seconds):
         slept.append(seconds)
+        if boot:
+            s3.objects[preview.paths(KEY, RUN)["results"](0)] = results_tar(BOOTED)
         if vm is not None:
             g = s3.inbox()["generation"]
             s3.objects[preview.paths(KEY, RUN)["results"](g)] = results_tar(vm | {"generation": g})
 
-    return Preview(ec2=ec2 or FakeEc2(), s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60)
+    return Preview(
+        ec2=ec2 or FakeEc2(), s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60, boot_wait_s=60
+    )
 
 
 def live_vm():
@@ -154,6 +162,15 @@ def test_user_data_downloads_the_base_and_starts_with_the_inbox():
     assert "bootstrap.sh" in text and len(text.encode()) < 16 * 1024
 
 
+def test_user_data_copies_the_vm_log_to_the_serial_console():
+    """FLA-5: the VM has no identity and no shell access; after the run job terminated it, nothing told why it was
+    silent. `aws ec2 get-console-output` reads the serial console, also for a terminated VM for a while."""
+    text = preview.user_data("https://s3/get", "https://s3/inbox")
+    assert "tee -a /var/log/preview-bootstrap.log >/dev/console" in text
+    # The redirect comes first, so the download and the unpacking show up too.
+    assert text.index("/dev/console") < text.index("curl")
+
+
 # --- start ----------------------------------------------------------------------------------------------------
 
 
@@ -173,6 +190,7 @@ def test_start_writes_generation_0_into_the_inbox():
     box = s3.inbox()
     assert box["generation"] == 0 and box["payload"] == "" and box["stop"] is False
     assert box["results"].startswith(f"https://s3/put_object/previews/{KEY}/{RUN}/results-0")
+    assert box["boot"].startswith(f"https://s3/put_object/previews/{KEY}/{RUN}/results-0")
     assert box["next"].startswith(f"https://s3/get_object/previews/{KEY}/{RUN}/inbox.json")
 
 
@@ -239,12 +257,36 @@ def test_a_failed_boot_terminates_the_vm():
     boot = {"generation": 0, "status": "failed", "failed_step": "k3s ready", "timings": {}}
 
     def sleep(seconds):
-        s3.objects[preview.paths(KEY, RUN)["results"](1)] = results_tar(boot)
+        s3.objects[preview.paths(KEY, RUN)["results"](0)] = results_tar(boot)
 
-    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60)
+    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60, boot_wait_s=60)
     result = p.deploy(KEY, "payload.tar")
     assert not result.ok and ("terminate", ["i-new"]) in ec2.calls
-    assert "boot" in result.status["failed_step"]
+    assert result.status["failed_step"] == "boot: k3s ready"
+
+
+def test_the_deploy_wait_starts_after_the_boot():
+    """FLA-5: the VM booted for minutes inside the run job's 15-minute deploy wait. The boot has its own limit."""
+    ec2, s3 = started()
+    rounds = []
+
+    def sleep(seconds):
+        rounds.append(seconds)
+        if len(rounds) == 5:  # the boot takes 50 s of the 60 s boot limit
+            s3.objects[preview.paths(KEY, RUN)["results"](0)] = results_tar(BOOTED)
+        if len(rounds) == 10:  # the deploy takes 50 s more: 100 s in all, past the 60 s deploy limit
+            s3.objects[preview.paths(KEY, RUN)["results"](1)] = results_tar(GOOD | {"generation": 1})
+
+    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60, boot_wait_s=60)
+    assert p.deploy(KEY, "payload.tar").ok
+
+
+def test_no_boot_in_time_terminates_the_vm():
+    ec2, s3 = started()
+    sleeps = []
+    result = make(ec2=ec2, s3=s3, sleeps=sleeps, boot=False).deploy(KEY, "payload.tar")
+    assert result.status["failed_step"] == "no boot in time"
+    assert ("terminate", ["i-new"]) in ec2.calls and sum(sleeps) >= 60
 
 
 def test_a_failed_deploy_or_failed_ui_tests_keep_the_vm():
