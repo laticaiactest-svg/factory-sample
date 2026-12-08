@@ -1,0 +1,6 @@
+# How the factory previews notes-api (tools/factory/src/factory/preview_app.py). Guarded: FAC-001.
+url = "http://notes-api:8000"
+
+[[images]]
+name = "notes-api:preview"
+dockerfile = "Dockerfile"

@@ -140,7 +140,8 @@ def test_a_deploy_resets_the_namespace_then_applies_the_app_and_runs_the_checks(
         "delete namespace preview",
         "apply -f",
         "apply -n preview -f",
-        "rollout status deploy/notes-api",
+        "wait --for=condition=Available deploy --all",
+        "wait --for=condition=Complete job --all",
         "fence-check",
         "e2e",
     ]
@@ -151,7 +152,7 @@ def test_a_deploy_resets_the_namespace_then_applies_the_app_and_runs_the_checks(
 
 
 def test_a_deploy_that_never_gets_ready_reports_the_step(tmp_path):
-    sh = Shell(fail_on="rollout status")
+    sh = Shell(fail_on="condition=Available")
     gen = tmp_path / "gen-4"
     gen.mkdir()
     (gen / "meta.json").write_text(json.dumps({"app": "notes-api", "fidelity": "", "probes": []}))
@@ -196,3 +197,27 @@ def test_an_upload_sends_no_content_type_that_the_url_did_not_sign(tmp_path):
     vm_agent._put(f"http://127.0.0.1:{server.server_port}/results-0.tar.gz?Signature=x", str(path))
     server.server_close()
     assert seen == {"content_type": "", "body": b"results"}
+
+
+def test_the_ui_tests_get_the_apps_url_and_the_logs_cover_every_deployment(tmp_path):
+    """Research Pulse: a router in front of five Deployments; the tests start at the router."""
+    sh = Shell()
+    gen = tmp_path / "gen-5"
+    gen.mkdir()
+    meta = {"app": "researchpulse", "url": "http://research-pulse-router", "fidelity": "", "probes": []}
+    (gen / "meta.json").write_text(json.dumps(meta))
+    deploy_generation(5, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
+    e2e = next(c for c in sh.cmds if "e2e.yaml" in c)
+    assert "s|__URL__|http://research-pulse-router|" in e2e
+    logs = next(c for c in sh.cmds if "app.log" in c)
+    assert "get deploy -o name" in logs and "--prefix" in logs
+
+
+def test_a_failed_job_of_the_app_reports_the_step(tmp_path):
+    """Example: db-migrate fails; the preview says so instead of running UI tests against an empty schema."""
+    sh = Shell(fail_on="condition=Complete")
+    gen = tmp_path / "gen-6"
+    gen.mkdir()
+    (gen / "meta.json").write_text(json.dumps({"app": "researchpulse", "fidelity": "", "probes": []}))
+    status = deploy_generation(6, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
+    assert status["failed_step"] == "app jobs"

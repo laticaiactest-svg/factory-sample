@@ -169,8 +169,11 @@ def deploy_generation(
         return fail("namespace and fence")
     if sh(f"k3s kubectl apply -n preview -f {gen}/app.yaml"):
         return fail("apply app")
-    if sh(f"k3s kubectl -n preview rollout status deploy/{app} --timeout={ROLLOUT_S}s"):
+    # Every Deployment of the app, then every Job (migrations, seeds): an app may have several of each.
+    if sh(f"k3s kubectl -n preview wait --for=condition=Available deploy --all --timeout={ROLLOUT_S}s"):
         return fail("app ready")
+    if sh(f"k3s kubectl -n preview wait --for=condition=Complete job --all --timeout={ROLLOUT_S}s"):
+        return fail("app jobs")
     mark("app_ready")
 
     probes = " ".join(meta.get("probes", []))
@@ -183,10 +186,12 @@ def deploy_generation(
         status["fence"] = json.loads(fence_file.read_text())
     mark("fence")
 
-    sh(f"sed -e 's|__APP__|{app}|' -e 's|__WORK__|{gen}|' {jobs}/e2e.yaml | k3s kubectl apply -f -")
+    url = meta.get("url") or f"http://{app}:8000"
+    sh(f"sed -e 's|__URL__|{url}|' -e 's|__WORK__|{gen}|' {jobs}/e2e.yaml | k3s kubectl apply -f -")
     status["e2e"] = {"exit_code": 0 if wait_job("e2e", E2E_S) else 1}
     sh(f"k3s kubectl -n preview logs job/e2e > {results}/e2e/output.txt 2>&1", check=False)
-    sh(f"k3s kubectl -n preview logs deploy/{app} --all-containers > {results}/app.log 2>&1", check=False)
+    logs = "xargs -I{} k3s kubectl -n preview logs {} --all-containers --prefix"
+    sh(f"k3s kubectl -n preview get deploy -o name | {logs} > {results}/app.log 2>&1", check=False)
     mark("total")
     return status
 

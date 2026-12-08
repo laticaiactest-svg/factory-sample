@@ -237,7 +237,7 @@ def _spec(args, out: Path):
 
 
 def cmd_preview(args) -> int:
-    from factory import preview, preview_bundle
+    from factory import preview, preview_app, preview_bundle
 
     previews = _previews()
     key = preview.vm_key(ticket=args.ticket or None, pr=int(args.pr) if args.pr else None)
@@ -264,7 +264,8 @@ def cmd_preview(args) -> int:
                 print(f"built the base {base_key} and cached it", flush=True)
             else:
                 print(f"the base {base_key} comes from the cache", flush=True)
-            vm = previews.start(key, base_key, meta["base_images"])
+            size = preview_app.load(spec.repo, spec.app).instance_type
+            vm = previews.start(key, base_key, meta["base_images"], instance_type=size)
             print(f"preview VM {vm.instance_id} ({vm.ip}) for {key}, run {vm.run}")
         if args.action == "start":
             return 0
