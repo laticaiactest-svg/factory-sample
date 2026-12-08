@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from check.diff import read_diff
 from check.rules import run_rules
 
@@ -31,6 +32,18 @@ def test_fac001_a_guarded_path_blocks(repo):
 def test_fac001_the_preview_values_are_guarded(repo):
     # The agent must not weaken its own preview, for example by turning Postgres into a fake.
     repo.write("apps/notes-api/chart/values-preview.yaml", "postgres:\n  inCluster: false\n")
+    repo.commit()
+    result = check(repo, unit="apps/notes-api")
+    assert "FAC-001" in rules_of(result.findings)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["apps/notes-api/preview.toml", "apps/researchpulse/deploy/helm/research-pulse/values-preview.yaml"],
+)
+def test_fac001_every_apps_preview_config_is_guarded(repo, path):
+    # The agent must not pick its own VM size or images, nor weaken a preview whose chart lives elsewhere.
+    repo.write(path, "x = 1\n")
     repo.commit()
     result = check(repo, unit="apps/notes-api")
     assert "FAC-001" in rules_of(result.findings)

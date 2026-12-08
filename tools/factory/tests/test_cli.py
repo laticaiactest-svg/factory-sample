@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 from factory.cli import apply_actions, day_usage, free_slots
@@ -161,8 +162,8 @@ class CachingPreviews:
     def store_base(self, key, path, meta):
         self.stored.append(key)
 
-    def start(self, key, base_key, base_images):
-        self.started.append((key, base_key, base_images))
+    def start(self, key, base_key, base_images, instance_type=""):
+        self.started.append((key, base_key, base_images, instance_type))
         return self.preview.Vm("i-1", "10.40.0.9", "run")
 
     def base_images(self, key):
@@ -181,6 +182,8 @@ def _up(tmp_path, monkeypatch, previews, built):
         "factory.preview_bundle.build_base", lambda spec: built.append(1) or {"base_images": ["pg"]}
     )
     monkeypatch.setattr("factory.preview_bundle.build_payload", lambda spec, base: {})
+    config = SimpleNamespace(instance_type="m6i.xlarge")
+    monkeypatch.setattr("factory.preview_app.load", lambda repo, app: config)
     return cli.main(["preview", "up", "--pr", "7", "--sha", "abc123def4567890", "--out", str(tmp_path)])
 
 
@@ -189,7 +192,8 @@ def test_preview_up_with_a_cached_base_builds_no_base(tmp_path, monkeypatch):
     previews = CachingPreviews(cached={"base_images": ["postgres:17"]})
     assert _up(tmp_path, monkeypatch, previews, built) == 0
     assert built == [] and previews.stored == []
-    assert previews.started == [("pr-7", "0123456789abcdef", ["postgres:17"])]
+    # The VM size comes from the app's preview.toml.
+    assert previews.started == [("pr-7", "0123456789abcdef", ["postgres:17"], "m6i.xlarge")]
 
 
 def test_preview_up_without_a_cached_base_builds_and_stores_it(tmp_path, monkeypatch):
@@ -197,4 +201,4 @@ def test_preview_up_without_a_cached_base_builds_and_stores_it(tmp_path, monkeyp
     previews = CachingPreviews(cached=None)
     assert _up(tmp_path, monkeypatch, previews, built) == 0
     assert built == [1] and previews.stored == ["0123456789abcdef"]
-    assert previews.started == [("pr-7", "0123456789abcdef", ["pg"])]
+    assert previews.started == [("pr-7", "0123456789abcdef", ["pg"], "m6i.xlarge")]

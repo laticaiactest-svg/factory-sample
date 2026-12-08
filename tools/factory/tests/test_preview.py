@@ -188,6 +188,20 @@ def test_start_launches_from_the_template_with_the_key_and_run_tags_and_no_ident
     assert f"previews/bases/{BASE_KEY}/base.tar" in run["UserData"]
 
 
+def test_start_launches_the_apps_vm_size_when_it_names_one():
+    ec2 = FakeEc2()
+    p = make(ec2=ec2, s3=FakeS3())
+    p.start(KEY, BASE_KEY, base_images=[], instance_type="m6i.xlarge")
+    run = next(c[1] for c in ec2.calls if c[0] == "run")
+    assert run["InstanceType"] == "m6i.xlarge"
+
+
+def test_start_keeps_the_templates_vm_size_by_default():
+    ec2, _ = started()
+    run = next(c[1] for c in ec2.calls if c[0] == "run")
+    assert "InstanceType" not in run
+
+
 def test_start_writes_generation_0_into_the_inbox():
     _, s3 = started()
     box = s3.inbox()

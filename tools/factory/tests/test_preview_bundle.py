@@ -62,12 +62,29 @@ def test_the_preview_files_are_found():
     assert set(lock) == {"version", "k3s-amd64", "airgap-amd64", "k3s-arm64", "airgap-arm64"}
 
 
-def test_a_payload_carries_the_app_and_only_the_images_the_base_lacks():
-    rendered = ["notes-api:preview", "postgres:17", "redis:8"]
-    assert payload_images(rendered, ["postgres:17", "versity/versitygw:v1.11.0"]) == [
-        "notes-api:preview",
+def test_a_payload_carries_the_app_images_and_only_the_other_images_the_base_lacks():
+    rendered = ["web:preview", "postgres:17", "api:preview", "redis:8"]
+    app = ["api:preview", "web:preview"]
+    assert payload_images(rendered, app, ["postgres:17", "versity/versitygw:v1.11.0"]) == [
+        "api:preview",
+        "web:preview",
         "redis:8",
     ]
+
+
+def test_the_base_images_are_the_charts_images_that_the_app_does_not_build():
+    from factory.preview_bundle import base_images
+
+    rendered = ["web:preview", "postgres:17", "api:preview", "redis:8"]
+    assert base_images(rendered, ["api:preview", "web:preview"]) == ["postgres:17", "redis:8"]
+
+
+def test_an_app_image_that_the_chart_never_uses_is_refused():
+    """A typo in preview.toml would build an image that nothing runs, and the chart would pull one that isn't there."""
+    from factory.preview_bundle import base_images
+
+    with pytest.raises(BundleError, match="api:preveiw"):
+        base_images(["api:preview", "postgres:17"], ["api:preveiw"])
 
 
 # --- the base cache key -------------------------------------------------------------------------------------------

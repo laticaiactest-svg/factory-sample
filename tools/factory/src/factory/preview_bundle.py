@@ -12,10 +12,12 @@ Base bundle (built from main when factory-run starts; the VM boots from it while
     meta.json                                    app, k3s version, base_images
 
 Payload (built from the PR's commit for each deploy):
-    images/*.tar                                 the app image, and any chart image the base lacks
+    images/*.tar                                 the app's images, and any chart image the base lacks
     app.yaml                                     the rendered chart (values-preview.yaml)
-    e2e-tests/                                   apps/<app>/tests/e2e
-    meta.json                                    app, PR, SHA, fidelity line, probes
+    e2e-tests/                                   the app's UI tests (apps/<app>/tests/e2e by default)
+    meta.json                                    app, PR, SHA, fidelity line, probes, the app's URL
+
+apps/<app>/preview.toml (preview_app.py) names the chart, the images the app builds, the VM size and the URL.
 """
 
 from __future__ import annotations
@@ -54,6 +56,14 @@ def fidelity_line(values_text: str) -> str:
 def images_in(rendered: str) -> list[str]:
     """Every image the rendered chart uses, once, in order of first use."""
     return list(dict.fromkeys(_IMAGE.findall(rendered)))
+
+
+def base_images(rendered: list[str], app_images: list[str]) -> list[str]:
+    """The chart's images that the app doesn't build (Postgres, Trino, ...): the base bundle carries them."""
+    missing = [i for i in app_images if i not in rendered]
+    if missing:
+        raise BundleError(f"preview.toml builds {missing}, but the chart never uses them")
+    return [i for i in rendered if i not in app_images]
 
 
 def pull_source(image: str, mirror: str) -> str:
@@ -119,21 +129,30 @@ def _k3s(spec: BundleSpec, stage: Path) -> str:
     return version
 
 
-def payload_images(rendered: list[str], base: list[str]) -> list[str]:
-    """The app image first (always new), then every chart image the base bundle lacks."""
-    app, rest = rendered[0], rendered[1:]
-    return [app, *[i for i in rest if i not in base]]
+def payload_images(rendered: list[str], app_images: list[str], base: list[str]) -> list[str]:
+    """The app's images first (always new), then every other chart image the base bundle lacks."""
+    return [*app_images, *[i for i in base_images(rendered, app_images) if i not in base]]
+
+
+def _config(spec: BundleSpec):
+    from factory.preview_app import load
+
+    return load(spec.repo, spec.app)
 
 
 def _render(spec: BundleSpec) -> tuple[str, str]:
-    chart = spec.repo / "apps" / spec.app / "chart"
-    values = chart / "values-preview.yaml"
+    c = _config(spec)
+    chart, values = spec.repo / c.chart, spec.repo / c.values
     fidelity = fidelity_line(values.read_text())
     rendered = _sh(
         "helm", "template", spec.app, str(chart), "-f", str(values), "--namespace", "preview",
         capture_output=True,
     ).stdout  # fmt: skip
     return rendered, fidelity
+
+
+def _app_images(spec: BundleSpec) -> list[str]:
+    return [i.name for i in _config(spec).images]
 
 
 def _pull(images: list[str], spec: BundleSpec) -> None:
@@ -170,8 +189,8 @@ def base_key(spec: BundleSpec, today: date | None = None, files: list[Path] | No
     rendered, _ = _render(spec)
     year, week, _ = (today or date.today()).isocalendar()
     h = hashlib.sha256()
-    base_images = "\n".join(images_in(rendered)[1:])
-    for part in (spec.app, spec.arch, spec.mirror, f"{year}-W{week:02d}", base_images):
+    chart_base = "\n".join(base_images(images_in(rendered), _app_images(spec)))
+    for part in (spec.app, spec.arch, spec.mirror, f"{year}-W{week:02d}", chart_base):
         h.update(part.encode() + b"\0")
     for f in files if files is not None else base_files():
         h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
@@ -185,7 +204,7 @@ def build_base(spec: BundleSpec) -> dict:
     which images the VM already has.
     """
     rendered, _ = _render(spec)
-    base_images = images_in(rendered)[1:]
+    base = base_images(images_in(rendered), _app_images(spec))
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
         for d in ("images", "manifests", "jobs"):
@@ -197,37 +216,39 @@ def build_base(spec: BundleSpec) -> dict:
             "docker", "buildx", "build", "--platform", f"linux/{spec.arch}", "--load", "-t", E2E_IMAGE,
             str(PREVIEW_DIR / "e2e"),
         )  # fmt: skip
-        _pull(base_images, spec)
-        for n, image in enumerate([*base_images, E2E_IMAGE]):
+        _pull(base, spec)
+        for n, image in enumerate([*base, E2E_IMAGE]):
             _sh("docker", "save", "-o", str(stage / "images" / f"{n:02d}.tar"), image)
         version = _k3s(spec, stage)
         shutil.copy(PREVIEW_DIR / "bootstrap.sh", stage / "bootstrap.sh")
         for module in ("fence_check.py", "vm_agent.py"):
             shutil.copy(HERE / module, stage / module)
-        meta = {"app": spec.app, "arch": spec.arch, "k3s": version, "base_images": base_images}
+        meta = {"app": spec.app, "arch": spec.arch, "k3s": version, "base_images": base}
         (stage / "meta.json").write_text(json.dumps(meta, indent=2))
         _tar(stage, spec.out)
     return meta
 
 
-def build_payload(spec: BundleSpec, base_images: list[str]) -> dict:
-    """One deploy: the PR's app image, any chart image the base lacks, the rendered chart, the UI tests."""
+def build_payload(spec: BundleSpec, base: list[str]) -> dict:
+    """One deploy: the PR's app images, any chart image the base lacks, the rendered chart, the UI tests."""
+    c = _config(spec)
     rendered, fidelity = _render(spec)
-    images = payload_images(images_in(rendered), base_images)
+    images = payload_images(images_in(rendered), [i.name for i in c.images], base)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
         (stage / "images").mkdir()
         # vm_agent.py applies app.yaml into the namespace `preview`: helm template does not write a namespace.
         (stage / "app.yaml").write_text(rendered)
-        _sh(
-            "docker", "buildx", "build", "--platform", f"linux/{spec.arch}", "--load", "-t", images[0],
-            "-f", str(spec.repo / "apps" / spec.app / "Dockerfile"), str(spec.repo),
-        )  # fmt: skip
-        _pull(images[1:], spec)
+        for image in c.images:
+            _sh(
+                "docker", "buildx", "build", "--platform", f"linux/{spec.arch}", "--load", "-t", image.name,
+                "-f", str(spec.repo / image.dockerfile), str(spec.repo / image.context),
+            )  # fmt: skip
+        _pull(images[len(c.images) :], spec)
         for n, image in enumerate(images):
             _sh("docker", "save", "-o", str(stage / "images" / f"{n:02d}.tar"), image)
-        e2e = spec.repo / "apps" / spec.app / "tests" / "e2e"
-        shutil.copytree(e2e, stage / "e2e-tests") if e2e.is_dir() else (stage / "e2e-tests").mkdir()
+        e2e = spec.repo / c.e2e if c.e2e else None
+        shutil.copytree(e2e, stage / "e2e-tests") if e2e and e2e.is_dir() else (stage / "e2e-tests").mkdir()
         meta = {
             "app": spec.app,
             "pr": spec.pr,
@@ -235,6 +256,7 @@ def build_payload(spec: BundleSpec, base_images: list[str]) -> dict:
             "fidelity": fidelity,
             "images": images,
             "probes": list(spec.probes),
+            "url": c.url,
         }
         (stage / "meta.json").write_text(json.dumps(meta, indent=2))
         _tar(stage, spec.out)

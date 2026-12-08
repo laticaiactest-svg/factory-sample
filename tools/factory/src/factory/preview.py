@@ -193,8 +193,11 @@ class Preview:
         self.s3.upload_file(Filename=path, Bucket=self.bucket, Key=b["tar"])
         self._write_json(b["meta"], meta)
 
-    def start(self, key: str, base_key: str, base_images: list[str]) -> Vm:
-        """Launch the VM for `key`, or return the one that runs. The VM boots from the cached base `base_key`."""
+    def start(self, key: str, base_key: str, base_images: list[str], instance_type: str = "") -> Vm:
+        """Launch the VM for `key`, or return the one that runs. The VM boots from the cached base `base_key`.
+
+        `instance_type` (preview.toml) overrides the launch template's size. Example: m6i.xlarge for Research Pulse.
+        """
         running = self.live(key)
         if running:
             i = running[0]
@@ -206,7 +209,9 @@ class Preview:
         self._write_json(p["desired"], desired)
         self._write_inbox(key, run, desired)
         tags = [{"Key": TAG, "Value": key}, {"Key": RUN_TAG, "Value": run}]
+        size = {"InstanceType": instance_type} if instance_type else {}
         launched = self.ec2.run_instances(
+            **size,
             LaunchTemplate={"LaunchTemplateName": LAUNCH_TEMPLATE, "Version": "$Default"},
             MinCount=1,
             MaxCount=1,
