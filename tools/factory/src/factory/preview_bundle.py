@@ -163,14 +163,15 @@ def base_files() -> list[Path]:
 def base_key(spec: BundleSpec, today: date | None = None, files: list[Path] | None = None) -> str:
     """The cache key of the base bundle: 16 hex characters over everything that goes into it.
 
-    The inputs: the rendered chart (it names the base images), the base files, the app, the arch, the mirror, and
-    the ISO week. Tags like postgres:17 move, so a new week builds a new base. Example: the same main on Monday and
+    The inputs: the base images that the chart names, the base files, the app, the arch, the mirror, and the ISO
+    week. The rest of the rendered chart stays out: it holds a random password per render (factory-preview #9, #11). Tags like postgres:17 move, so a new week builds a new base. Example: the same main on Monday and
     on Sunday share a key; a change to vm_agent.py makes a new one.
     """
     rendered, _ = _render(spec)
     year, week, _ = (today or date.today()).isocalendar()
     h = hashlib.sha256()
-    for part in (spec.app, spec.arch, spec.mirror, f"{year}-W{week:02d}", rendered):
+    base_images = "\n".join(images_in(rendered)[1:])
+    for part in (spec.app, spec.arch, spec.mirror, f"{year}-W{week:02d}", base_images):
         h.update(part.encode() + b"\0")
     for f in files if files is not None else base_files():
         h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")

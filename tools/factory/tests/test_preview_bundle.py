@@ -117,3 +117,11 @@ def test_the_base_key_covers_every_file_the_base_carries():
     assert {"bootstrap.sh", "k3s.lock", "Dockerfile", "vm_agent.py", "fence_check.py"} <= names
     assert any(f.parent.name == "manifests" for f in base_files())
     assert any(f.parent.name == "jobs" for f in base_files())
+
+
+def test_the_base_key_ignores_what_changes_on_every_render(tmp_path, monkeypatch):
+    """factory-preview #9 and #11 (same commit, same week) built two bases: the chart makes a random password on
+    each render (randAlphaNum). The base needs only the chart's images, so only they go into the key."""
+    one = RENDERED + 'kind: Secret\nstringData:\n  POSTGRES_PASSWORD: "07E5MZxUnLqEqzu7"\n'
+    two = RENDERED + 'kind: Secret\nstringData:\n  POSTGRES_PASSWORD: "2vkJqgcDIrL4fJGk"\n'
+    assert _key(tmp_path, monkeypatch, rendered=one) == _key(tmp_path, monkeypatch, rendered=two)
