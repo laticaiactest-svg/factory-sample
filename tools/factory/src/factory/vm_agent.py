@@ -172,7 +172,9 @@ def deploy_generation(
     # Every Deployment of the app, then every Job (migrations, seeds): an app may have several of each.
     if sh(f"k3s kubectl -n preview wait --for=condition=Available deploy --all --timeout={ROLLOUT_S}s"):
         return fail("app ready")
-    if sh(f"k3s kubectl -n preview wait --for=condition=Complete job --all --timeout={ROLLOUT_S}s"):
+    # `wait --all` fails with "no matching resources" when there is no Job (factory-preview #17, notes-api).
+    jobs_done = f"k3s kubectl -n preview wait --for=condition=Complete job --all --timeout={ROLLOUT_S}s"
+    if sh(f"if k3s kubectl -n preview get job -o name | grep -q .; then {jobs_done}; fi"):
         return fail("app jobs")
     mark("app_ready")
 
