@@ -31,7 +31,8 @@ TAG = "latica:factory-preview"  # the VM key: ticket-fla-4 or pr-11
 RUN_TAG = "latica:preview-run"  # the launch time: the S3 folder of this VM
 MAX_LIVE = 3  # previews at once; the prototype's cap
 URL_TTL_S = 6 * 3600  # asked for; S3 ends a URL earlier when the signer's session ends
-WAIT_S = 15 * 60  # risk R6: a deploy that has no results in 15 minutes fails
+WAIT_S = 15 * 60  # risk R6: a deploy that has no results in 15 minutes fails; the clock starts after the boot
+BOOT_WAIT_S = 12 * 60  # a VM that has not booted 12 minutes after a deploy was queued fails
 POLL_S = 10
 REAP_AFTER = timedelta(days=7)
 NODE_PORT = 30080
@@ -64,11 +65,13 @@ def user_data(base_url: str, inbox_url: str) -> str:
         "#!/bin/bash\n"
         "# factory preview: download the base bundle, boot, then follow the inbox. No AWS identity on this VM.\n"
         "set -euo pipefail\n"
+        "# The log also goes to the serial console: `aws ec2 get-console-output` is the only window into this VM.\n"
+        "exec > >(tee -a /var/log/preview-bootstrap.log >/dev/console) 2>&1\n"
         "mkdir -p /opt/preview && cd /opt/preview\n"
         f"curl -fsS --retry 5 -o base.tar {shlex.quote(base_url)}\n"
         "tar xf base.tar && rm base.tar\n"
         f"export INBOX_URL={shlex.quote(inbox_url)}\n"
-        "exec bash ./bootstrap.sh >/var/log/preview-bootstrap.log 2>&1\n"
+        "exec bash ./bootstrap.sh\n"
     )
 
 
@@ -109,6 +112,7 @@ class Preview:
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     sleep: Callable[[float], None] = time.sleep
     wait_s: int = WAIT_S
+    boot_wait_s: int = BOOT_WAIT_S
     poll_s: int = POLL_S
 
     # --- EC2 ---------------------------------------------------------------------------------------------------
@@ -155,6 +159,7 @@ class Preview:
             "generation": g,
             "payload": self._url("get_object", p["payload"](g)) if g else "",
             "results": self._url("put_object", p["results"](g)),
+            "boot": self._url("put_object", p["results"](0)),
             "next": self._url("get_object", p["inbox"]),
             "stop": False,
         }
@@ -223,8 +228,13 @@ class Preview:
         self._write_inbox(key, run, desired)
         print(f"deploying generation {g} to {instance} ({ip})", flush=True)
 
+        booted = self._wait_for_boot(p)
+        if booted is not None:
+            self._terminate([instance])
+            return Result(False, booted, instance)
+
         waited = 0
-        while not self.s3.list_objects_v2(Bucket=self.bucket, Prefix=p["results"](g))["KeyCount"]:
+        while not self._exists(p["results"](g)):
             if waited >= self.wait_s:
                 self._terminate([instance])
                 return Result(False, {"status": "failed", "failed_step": "no results in time"}, instance)
@@ -246,6 +256,22 @@ class Preview:
         ok = status.get("status") == "ready" and status.get("e2e", {}).get("exit_code") == 0
         # A failed deploy or failed UI tests keep the VM: the next push deploys into it again.
         return Result(ok, status, instance, url, files)
+
+    def _exists(self, key: str) -> bool:
+        return bool(self.s3.list_objects_v2(Bucket=self.bucket, Prefix=key)["KeyCount"])
+
+    def _wait_for_boot(self, p: dict) -> dict | None:
+        """Wait for the boot results (results 0). None when the VM booted; otherwise the failed status."""
+        waited = 0
+        while not self._exists(p["results"](0)):
+            if waited >= self.boot_wait_s:
+                return {"status": "failed", "failed_step": "no boot in time"}
+            self.sleep(self.poll_s)
+            waited += self.poll_s
+        status, _ = _read_results(self.s3.get_object(Bucket=self.bucket, Key=p["results"](0))["Body"].read())
+        if status.get("status") == "ready":
+            return None
+        return status | {"failed_step": f"boot: {status.get('failed_step', 'unknown')}"}
 
     def refresh(self) -> list[str]:
         """Re-sign the inbox of every live VM, so its URLs never expire. The poll runs this every 2 minutes."""

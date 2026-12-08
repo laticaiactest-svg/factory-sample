@@ -11,6 +11,7 @@ def inbox(generation, payload="", stop=False, n=1):
             "generation": generation,
             "payload": payload,
             "results": f"https://s3/put/results-{generation}?n={n}",
+            "boot": f"https://s3/put/results-0?n={n}",
             "next": f"https://s3/get/inbox?n={n}",
             "stop": stop,
         }
@@ -93,12 +94,22 @@ def test_stop_ends_the_loop():
     assert a.step() is False
 
 
-def test_a_late_vm_skips_the_boot_report_and_deploys():
-    """The run job may queue generation 1 before the VM finished booting."""
+def test_a_late_vm_reports_its_boot_then_deploys():
+    """The run job may queue generation 1 before the VM finished booting (FLA-5). The boot report still goes out
+    first, so the run job knows the VM is up and starts its deploy wait only then."""
     world = World([inbox(1, "p1")])
     agent(world).step()
     assert world.deploys == [(1, "p1")]
-    assert [u for u, _ in world.puts] == ["https://s3/put/results-1?n=1"]
+    assert [u for u, _ in world.puts] == ["https://s3/put/results-0?n=1", "https://s3/put/results-1?n=1"]
+
+
+def test_the_vm_limits_fit_inside_the_run_jobs_deploy_wait():
+    """FLA-5: rollout 420 s + fence 120 s + UI tests 600 s outlasted the run job's 15 minutes, and the job
+    terminated the VM before its results came. The VM must always answer first, with 2 minutes to spare for the
+    payload download, the image import and the upload."""
+    from factory import preview, vm_agent
+
+    assert vm_agent.ROLLOUT_S + vm_agent.FENCE_S + vm_agent.E2E_S + 120 <= preview.WAIT_S
 
 
 # --- one deploy ---------------------------------------------------------------------------------------------
@@ -150,9 +161,9 @@ def test_a_deploy_that_never_gets_ready_reports_the_step(tmp_path):
     assert not any("e2e" in c for c in sh.cmds)
 
 
-def test_a_failed_boot_reports_to_whatever_generation_waits():
-    """The run job may already wait for generation 1; a failed boot must answer there, or the job waits 15 minutes."""
+def test_a_failed_boot_reports_to_the_boot_url():
+    """The run job watches results-0 while it waits for the boot; a failed boot answers there."""
     world = World([None, inbox(1, "p1")])
     assert agent(world).report_boot_only(attempts=3) is True
-    assert world.puts == [("https://s3/put/results-1?n=1", "/opt/preview/boot/results.tar.gz")]
+    assert world.puts == [("https://s3/put/results-0?n=1", "/opt/preview/boot/results.tar.gz")]
     assert world.deploys == []
