@@ -221,3 +221,18 @@ def test_a_failed_job_of_the_app_reports_the_step(tmp_path):
     (gen / "meta.json").write_text(json.dumps({"app": "researchpulse", "fidelity": "", "probes": []}))
     status = deploy_generation(6, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
     assert status["failed_step"] == "app jobs"
+
+
+def test_an_app_without_jobs_does_not_wait_for_any():
+    """factory-preview #17: kubectl wait --all fails with "no matching resources" when the app has no Job (notes-api).
+    The wait must run only when a Job exists."""
+    sh = Shell()
+    import tempfile
+    from pathlib import Path
+
+    gen = Path(tempfile.mkdtemp()) / "gen-7"
+    gen.mkdir()
+    (gen / "meta.json").write_text(json.dumps({"app": "notes-api", "fidelity": "", "probes": []}))
+    deploy_generation(7, gen, base=gen.parent, sh=sh, wait_job=lambda name, limit: True)
+    wait = next(c for c in sh.cmds if "condition=Complete" in c)
+    assert wait.startswith("if k3s kubectl -n preview get job -o name | grep -q .; then ")
