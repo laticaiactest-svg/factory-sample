@@ -34,6 +34,7 @@ URL_TTL_S = 6 * 3600  # asked for; S3 ends a URL earlier when the signer's sessi
 WAIT_S = 15 * 60  # risk R6: a deploy that has no results in 15 minutes fails; the clock starts after the boot
 BOOT_WAIT_S = 12 * 60  # a VM that has not booted 12 minutes after a deploy was queued fails
 POLL_S = 10
+FIND_S = 60  # EC2's search lags a launch by seconds; a VM missing for a minute is really missing
 REAP_AFTER = timedelta(days=7)
 NODE_PORT = 30080
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
@@ -89,6 +90,7 @@ class Result:
     instance_id: str = ""
     url: str = ""
     files: dict[str, bytes] = field(default_factory=dict)
+    terminated: bool = False  # the preview terminated the VM; otherwise it stays for the next deploy
 
 
 def _read_results(data: bytes) -> tuple[dict, dict[str, bytes]]:
@@ -208,9 +210,12 @@ class Preview:
         return Vm(launched["InstanceId"], launched.get("PrivateIpAddress", ""), run)
 
     def _vm(self, key: str) -> dict:
-        running = self.live(key)
-        if not running:
-            raise PreviewError(f"no preview VM for {key}; run `factory preview start` first")
+        waited = 0
+        while not (running := self.live(key)):
+            if waited >= FIND_S:
+                raise PreviewError(f"no preview VM for {key}; run `factory preview start` first")
+            self.sleep(self.poll_s)
+            waited += self.poll_s
         return running[0]
 
     def base_images(self, key: str) -> list[str]:
@@ -231,13 +236,18 @@ class Preview:
         booted = self._wait_for_boot(p)
         if booted is not None:
             self._terminate([instance])
-            return Result(False, booted, instance)
+            return Result(False, booted, instance, terminated=True)
 
         waited = 0
         while not self._exists(p["results"](g)):
             if waited >= self.wait_s:
                 self._terminate([instance])
-                return Result(False, {"status": "failed", "failed_step": "no results in time"}, instance)
+                return Result(
+                    False,
+                    {"status": "failed", "failed_step": "no results in time"},
+                    instance,
+                    terminated=True,
+                )
             self.sleep(self.poll_s)
             waited += self.poll_s
 
@@ -248,10 +258,10 @@ class Preview:
             # The boot failed and answered this generation: the VM is useless.
             status["failed_step"] = f"boot: {status.get('failed_step', 'unknown')}"
             self._terminate([instance])
-            return Result(False, status, instance, "", files)
+            return Result(False, status, instance, "", files, terminated=True)
         if status.get("status") == "ready" and status.get("fence", {}).get("passed") is not True:
             self._terminate([instance])  # a leaky preview never stays up (risk R1)
-            return Result(False, status, instance, "", files)
+            return Result(False, status, instance, "", files, terminated=True)
         url = f"http://{ip}:{NODE_PORT}" if status.get("status") == "ready" else ""
         ok = status.get("status") == "ready" and status.get("e2e", {}).get("exit_code") == 0
         # A failed deploy or failed UI tests keep the VM: the next push deploys into it again.
@@ -297,8 +307,11 @@ def summary(result: Result, sha: str) -> str:
     elif s.get("status") == "ready":
         lines.append("**No preview:** the fence check found an open path; the VM was terminated.")
     else:
+        where = "the VM is gone." if result.terminated else "the VM stays up for the next deploy."
+        if not result.instance_id:
+            where = ""
         lines.append(
-            f"**No preview:** the bootstrap failed at *{s.get('failed_step', 'unknown')}*; the VM is gone."
+            f"**No preview:** the preview failed at *{s.get('failed_step', 'unknown')}*. {where}".rstrip()
         )
     if s.get("fidelity"):
         lines.append(f"**What this preview runs:** {s['fidelity']}")

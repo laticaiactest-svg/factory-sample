@@ -374,3 +374,48 @@ def test_summary_of_an_open_fence_names_the_fence():
     }
     text = preview.summary(make(ec2=ec2, s3=s3, vm=bad).deploy(KEY, "payload.tar"), SHA)
     assert "fence check found an open path" in text and "bootstrap failed" not in text
+
+
+class LaggingEc2(FakeEc2):
+    """EC2's search lags a launch: factory-preview #6 launched a VM, and the same second's search found nothing."""
+
+    def __init__(self, hidden_reads):
+        super().__init__()
+        self.hidden_reads = hidden_reads
+
+    def describe_instances(self, Filters):
+        if self.hidden_reads:
+            self.hidden_reads -= 1
+            return {"Reservations": []}
+        return super().describe_instances(Filters)
+
+
+def test_a_just_launched_vm_is_found_after_ec2_catches_up():
+    s3 = FakeS3()
+    ec2 = LaggingEc2(hidden_reads=0)
+    make(ec2=ec2, s3=s3).start(KEY, "base.tar", base_images=["postgres:17"])
+    ec2.hidden_reads = 3
+    sleeps = []
+    assert make(ec2=ec2, s3=s3, sleeps=sleeps).base_images(KEY) == ["postgres:17"]
+    assert len(sleeps) == 3
+
+
+def test_a_vm_that_never_shows_up_fails_after_a_minute():
+    sleeps = []
+    with pytest.raises(PreviewError, match="no preview VM"):
+        make(ec2=LaggingEc2(hidden_reads=1000), sleeps=sleeps).deploy(KEY, "payload.tar")
+    assert 60 <= sum(sleeps) <= 70
+
+
+def test_the_summary_says_the_vm_is_gone_only_when_it_was_terminated():
+    ec2, s3 = started()
+    kept = make(ec2=ec2, s3=s3, vm={"status": "failed", "failed_step": "app ready", "timings": {}})
+    text = preview.summary(kept.deploy(KEY, "payload.tar"), SHA)
+    assert "app ready" in text and "is gone" not in text and "stays up" in text
+
+    ec2, s3 = started()
+    text = preview.summary(make(ec2=ec2, s3=s3, boot=False).deploy(KEY, "payload.tar"), SHA)
+    assert "no boot in time" in text and "the VM is gone" in text
+
+    text = preview.summary(preview.Result(False, {"status": "failed", "failed_step": "no preview VM"}), SHA)
+    assert "is gone" not in text and "stays up" not in text

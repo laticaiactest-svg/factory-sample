@@ -167,3 +167,32 @@ def test_a_failed_boot_reports_to_the_boot_url():
     assert agent(world).report_boot_only(attempts=3) is True
     assert world.puts == [("https://s3/put/results-0?n=1", "/opt/preview/boot/results.tar.gz")]
     assert world.deploys == []
+
+
+def test_an_upload_sends_no_content_type_that_the_url_did_not_sign(tmp_path):
+    """FLA-5: every upload from the VM got 403. urllib adds Content-Type: application/x-www-form-urlencoded to a
+    request with a body, and a SigV2 presigned URL signs the Content-Type, which was empty at signing."""
+    import http.server
+    import threading
+
+    from factory import vm_agent
+
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_PUT(self):
+            seen["content_type"] = self.headers.get("Content-Type", "")
+            seen["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    path = tmp_path / "results.tar.gz"
+    path.write_bytes(b"results")
+    vm_agent._put(f"http://127.0.0.1:{server.server_port}/results-0.tar.gz?Signature=x", str(path))
+    server.server_close()
+    assert seen == {"content_type": "", "body": b"results"}

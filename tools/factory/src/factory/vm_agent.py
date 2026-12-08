@@ -202,7 +202,9 @@ def _fetch(url: str) -> bytes | None:
 
 def _put(url: str, path: str) -> None:
     data = Path(path).read_bytes()
-    req = urllib.request.Request(url, data=data, method="PUT")  # noqa: S310
+    # An empty Content-Type: urllib would send application/x-www-form-urlencoded, and a SigV2 presigned URL signs the
+    # Content-Type it was made with (none), so S3 answers 403 (FLA-5).
+    req = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Type": ""})  # noqa: S310
     for attempt in range(5):
         try:
             urllib.request.urlopen(req, timeout=120).close()  # noqa: S310
