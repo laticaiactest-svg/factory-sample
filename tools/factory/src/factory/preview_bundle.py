@@ -29,6 +29,7 @@ import tarfile
 import tempfile
 import urllib.request
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -147,6 +148,33 @@ def _tar(stage: Path, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(out, "w") as tar:
         tar.add(stage, arcname=".")
+
+
+def base_files() -> list[Path]:
+    """Every file whose content goes into the base bundle (the README does not)."""
+    files = [
+        f
+        for f in PREVIEW_DIR.rglob("*")
+        if f.is_file() and f.name != "README.md" and "__pycache__" not in f.parts
+    ]
+    return sorted(files) + [HERE / "fence_check.py", HERE / "vm_agent.py"]
+
+
+def base_key(spec: BundleSpec, today: date | None = None, files: list[Path] | None = None) -> str:
+    """The cache key of the base bundle: 16 hex characters over everything that goes into it.
+
+    The inputs: the rendered chart (it names the base images), the base files, the app, the arch, the mirror, and
+    the ISO week. Tags like postgres:17 move, so a new week builds a new base. Example: the same main on Monday and
+    on Sunday share a key; a change to vm_agent.py makes a new one.
+    """
+    rendered, _ = _render(spec)
+    year, week, _ = (today or date.today()).isocalendar()
+    h = hashlib.sha256()
+    for part in (spec.app, spec.arch, spec.mirror, f"{year}-W{week:02d}", rendered):
+        h.update(part.encode() + b"\0")
+    for f in files if files is not None else base_files():
+        h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
 
 
 def build_base(spec: BundleSpec) -> dict:

@@ -10,7 +10,8 @@ The VM has no instance profile and no route to the agents. Presigned URLs end wi
 hours), so the poll calls `refresh` every 2 minutes: it re-signs every live VM's inbox, and each inbox holds the URL
 for the next read.
 
-S3 layout: previews/<key>/<run>/{base.tar, desired.json, inbox.json, payload-<g>.tar, results-<g>.tar.gz}.
+S3 layout: previews/<key>/<run>/{desired.json, inbox.json, payload-<g>.tar, results-<g>.tar.gz}, and the shared base
+cache previews/bases/<base key>/{base.tar, base.json}.
 Example: key ticket-fla-4, run 20261207T221500Z (the launch time), generation 2 after one rework round.
 """
 
@@ -52,7 +53,6 @@ def paths(key: str, run: str) -> dict:
     prefix = f"previews/{key}/{run}/"
     return {
         "prefix": prefix,
-        "base": prefix + "base.tar",
         "desired": prefix + "desired.json",
         "inbox": prefix + "inbox.json",
         "payload": lambda g: f"{prefix}payload-{g}.tar",
@@ -100,6 +100,13 @@ def _read_results(data: bytes) -> tuple[dict, dict[str, bytes]]:
             if member.isfile():
                 files[member.name.removeprefix("./")] = tar.extractfile(member).read()
     return json.loads(files.get("status.json", b"{}") or b"{}"), files
+
+
+def base_paths(base_key: str) -> dict:
+    """The shared base cache: one base bundle per key (preview_bundle.base_key), for every VM that boots from it.
+    base.json is written after base.tar, so a base.json means a complete base."""
+    prefix = f"previews/bases/{base_key}/"
+    return {"tar": prefix + "base.tar", "meta": prefix + "base.json"}
 
 
 def _tag(instance: dict, key: str) -> str:
@@ -176,8 +183,18 @@ class Preview:
                 f"{len(others)} previews are live ({', '.join(sorted(others))}); the cap is {MAX_LIVE}"
             )
 
-    def start(self, key: str, base: str, base_images: list[str]) -> Vm:
-        """Launch the VM for `key`, or return the one that runs. `base` is the base bundle on disk."""
+    def cached_base(self, base_key: str) -> dict | None:
+        """The meta of the cached base with this key, or None when the cache has none."""
+        meta = base_paths(base_key)["meta"]
+        return self._read_json(meta) if self._exists(meta) else None
+
+    def store_base(self, base_key: str, path: str, meta: dict) -> None:
+        b = base_paths(base_key)
+        self.s3.upload_file(Filename=path, Bucket=self.bucket, Key=b["tar"])
+        self._write_json(b["meta"], meta)
+
+    def start(self, key: str, base_key: str, base_images: list[str]) -> Vm:
+        """Launch the VM for `key`, or return the one that runs. The VM boots from the cached base `base_key`."""
         running = self.live(key)
         if running:
             i = running[0]
@@ -185,8 +202,7 @@ class Preview:
         self.ensure_room(key)
         run = self.now().strftime("%Y%m%dT%H%M%SZ")
         p = paths(key, run)
-        self.s3.upload_file(Filename=base, Bucket=self.bucket, Key=p["base"])
-        desired = {"generation": 0, "base_images": base_images}
+        desired = {"generation": 0, "base": base_key, "base_images": base_images}
         self._write_json(p["desired"], desired)
         self._write_inbox(key, run, desired)
         tags = [{"Key": TAG, "Value": key}, {"Key": RUN_TAG, "Value": run}]
@@ -194,7 +210,9 @@ class Preview:
             LaunchTemplate={"LaunchTemplateName": LAUNCH_TEMPLATE, "Version": "$Default"},
             MinCount=1,
             MaxCount=1,
-            UserData=user_data(self._url("get_object", p["base"]), self._url("get_object", p["inbox"])),
+            UserData=user_data(
+                self._url("get_object", base_paths(base_key)["tar"]), self._url("get_object", p["inbox"])
+            ),
             TagSpecifications=[
                 {
                     "ResourceType": "instance",

@@ -136,3 +136,65 @@ def test_an_old_state_comment_with_retired_fields_still_parses():
 
     body = f'{MARK}\n```json\n{{"ticket": "FLA-1", "preview_sha": "abc"}}\n```\n'
     assert parse_state(body).ticket == "FLA-1"
+
+
+class CachingPreviews:
+    """The preview client for `up`: a base cache that has `cached` or not, a VM that deploys fine."""
+
+    def __init__(self, cached):
+        from factory import preview
+
+        self.cached = cached
+        self.stored = []
+        self.started = []
+        self.preview = preview
+
+    def live(self, key):
+        return []
+
+    def ensure_room(self, key):
+        pass
+
+    def cached_base(self, key):
+        return self.cached
+
+    def store_base(self, key, path, meta):
+        self.stored.append(key)
+
+    def start(self, key, base_key, base_images):
+        self.started.append((key, base_key, base_images))
+        return self.preview.Vm("i-1", "10.40.0.9", "run")
+
+    def base_images(self, key):
+        return ["postgres:17"]
+
+    def deploy(self, key, payload):
+        return self.preview.Result(True, {"status": "ready"}, "i-1", "http://10.40.0.9:30080")
+
+
+def _up(tmp_path, monkeypatch, previews, built):
+    from factory import cli
+
+    monkeypatch.setattr(cli, "_previews", lambda: previews)
+    monkeypatch.setattr("factory.preview_bundle.base_key", lambda spec: "0123456789abcdef")
+    monkeypatch.setattr(
+        "factory.preview_bundle.build_base", lambda spec: built.append(1) or {"base_images": ["pg"]}
+    )
+    monkeypatch.setattr("factory.preview_bundle.build_payload", lambda spec, base: {})
+    return cli.main(["preview", "up", "--pr", "7", "--sha", "abc123def4567890", "--out", str(tmp_path)])
+
+
+def test_preview_up_with_a_cached_base_builds_no_base(tmp_path, monkeypatch):
+    built = []
+    previews = CachingPreviews(cached={"base_images": ["postgres:17"]})
+    assert _up(tmp_path, monkeypatch, previews, built) == 0
+    assert built == [] and previews.stored == []
+    assert previews.started == [("pr-7", "0123456789abcdef", ["postgres:17"])]
+
+
+def test_preview_up_without_a_cached_base_builds_and_stores_it(tmp_path, monkeypatch):
+    built = []
+    previews = CachingPreviews(cached=None)
+    assert _up(tmp_path, monkeypatch, previews, built) == 0
+    assert built == [1] and previews.stored == ["0123456789abcdef"]
+    assert previews.started == [("pr-7", "0123456789abcdef", ["pg"])]
