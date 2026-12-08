@@ -11,6 +11,7 @@ from factory.preview import Preview, PreviewError
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 RUN = "20261207T120000Z"
+BASE_KEY = "0123456789abcdef"
 KEY = "ticket-fla-4"
 SHA = "abc123def4567890abc123def4567890abc12345"
 BUCKET = "latica-factory-preview"
@@ -136,7 +137,9 @@ def started(s3=None):
     """A VM that start() launched: its desired state and inbox are in S3."""
     s3 = s3 if s3 is not None else FakeS3()
     ec2 = FakeEc2()
-    make(ec2=ec2, s3=s3).start(KEY, "base.tar", base_images=["postgres:17"])
+    p = make(ec2=ec2, s3=s3)
+    p.store_base(BASE_KEY, "base.tar", {"base_images": ["postgres:17"]})
+    p.start(KEY, BASE_KEY, base_images=["postgres:17"])
     return ec2, s3
 
 
@@ -150,7 +153,6 @@ def test_a_vm_key_names_the_ticket_or_the_pr():
 
 def test_paths_put_each_vm_run_in_its_own_folder():
     p = preview.paths(KEY, RUN)
-    assert p["base"] == f"previews/{KEY}/{RUN}/base.tar"
     assert p["inbox"] == f"previews/{KEY}/{RUN}/inbox.json"
     assert p["payload"](3) == f"previews/{KEY}/{RUN}/payload-3.tar"
     assert p["results"](3) == f"previews/{KEY}/{RUN}/results-3.tar.gz"
@@ -182,7 +184,8 @@ def test_start_launches_from_the_template_with_the_key_and_run_tags_and_no_ident
     tags = {t["Key"]: t["Value"] for t in run["TagSpecifications"][0]["Tags"]}
     assert tags[preview.TAG] == KEY and tags[preview.RUN_TAG] == RUN
     assert {s["ResourceType"] for s in run["TagSpecifications"]} == {"instance", "volume"}
-    assert f"previews/{KEY}/{RUN}/base.tar" in s3.objects
+    assert not any(k.startswith(f"previews/{KEY}/") and k.endswith(".tar") for k in s3.objects)
+    assert f"previews/bases/{BASE_KEY}/base.tar" in run["UserData"]
 
 
 def test_start_writes_generation_0_into_the_inbox():
@@ -419,3 +422,31 @@ def test_the_summary_says_the_vm_is_gone_only_when_it_was_terminated():
 
     text = preview.summary(preview.Result(False, {"status": "failed", "failed_step": "no preview VM"}), SHA)
     assert "is gone" not in text and "stays up" not in text
+
+
+# --- the base cache ---------------------------------------------------------------------------------------------
+
+
+def test_a_base_is_cached_only_after_its_upload_finished():
+    s3 = FakeS3()
+    p = make(s3=s3)
+    assert p.cached_base(BASE_KEY) is None
+    order = []
+    s3.upload_file = lambda Filename, Bucket, Key: order.append(Key)
+    put = s3.put_object
+    s3.put_object = lambda Bucket, Key, Body, **kw: (order.append(Key), put(Bucket, Key, Body))
+    p.store_base(BASE_KEY, "base.tar", {"base_images": ["postgres:17"]})
+    assert order == [f"previews/bases/{BASE_KEY}/base.tar", f"previews/bases/{BASE_KEY}/base.json"]
+    assert p.cached_base(BASE_KEY) == {"base_images": ["postgres:17"]}
+
+
+def test_two_vms_share_one_cached_base():
+    s3 = FakeS3()
+    ec2 = FakeEc2()
+    p = make(ec2=ec2, s3=s3)
+    p.store_base(BASE_KEY, "base.tar", {"base_images": []})
+    p.start(KEY, BASE_KEY, base_images=[])
+    p.start("ticket-fla-6", BASE_KEY, base_images=[])
+    runs = [c[1]["UserData"] for c in ec2.calls if c[0] == "run"]
+    assert len(runs) == 2 and all(f"previews/bases/{BASE_KEY}/base.tar" in u for u in runs)
+    assert sum(1 for k in s3.objects if k.endswith(".tar")) == 1

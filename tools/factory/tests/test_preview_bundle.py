@@ -68,3 +68,52 @@ def test_a_payload_carries_the_app_and_only_the_images_the_base_lacks():
         "notes-api:preview",
         "redis:8",
     ]
+
+
+# --- the base cache key -------------------------------------------------------------------------------------------
+
+
+def _key(tmp_path, monkeypatch, rendered=RENDERED, arch="amd64", mirror="", day=(2026, 12, 8), files=None):
+    from datetime import date
+    from pathlib import Path
+
+    from factory import preview_bundle
+    from factory.preview_bundle import BundleSpec, base_key
+
+    monkeypatch.setattr(preview_bundle, "_render", lambda spec: (rendered, "real: Postgres 17"))
+    spec = BundleSpec(repo=Path("."), app="notes-api", out=tmp_path / "base.tar", arch=arch, mirror=mirror)
+    return base_key(spec, today=date(*day), files=files)
+
+
+def test_the_base_key_is_stable_for_the_same_inputs_in_the_same_week(tmp_path, monkeypatch):
+    monday, sunday = (
+        _key(tmp_path, monkeypatch, day=(2026, 12, 7)),
+        _key(tmp_path, monkeypatch, day=(2026, 12, 13)),
+    )
+    assert monday == sunday and len(monday) == 16
+
+
+def test_the_base_key_changes_with_the_chart_the_arch_the_mirror_and_the_week(tmp_path, monkeypatch):
+    """postgres:17 moves: a new week rebuilds the base, so a cached base is at most a week old."""
+    first = _key(tmp_path, monkeypatch)
+    assert _key(tmp_path, monkeypatch, rendered=RENDERED.replace("postgres:17", "postgres:18")) != first
+    assert _key(tmp_path, monkeypatch, arch="arm64") != first
+    assert _key(tmp_path, monkeypatch, mirror="123.dkr.ecr.us-east-1.amazonaws.com/x") != first
+    assert _key(tmp_path, monkeypatch, day=(2026, 12, 14)) != first
+
+
+def test_the_base_key_changes_when_a_file_of_the_base_changes(tmp_path, monkeypatch):
+    agent = tmp_path / "vm_agent.py"
+    agent.write_text("v1")
+    first = _key(tmp_path, monkeypatch, files=[agent])
+    agent.write_text("v2")
+    assert _key(tmp_path, monkeypatch, files=[agent]) != first
+
+
+def test_the_base_key_covers_every_file_the_base_carries():
+    from factory.preview_bundle import base_files
+
+    names = {f.name for f in base_files()}
+    assert {"bootstrap.sh", "k3s.lock", "Dockerfile", "vm_agent.py", "fence_check.py"} <= names
+    assert any(f.parent.name == "manifests" for f in base_files())
+    assert any(f.parent.name == "jobs" for f in base_files())
