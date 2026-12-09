@@ -61,3 +61,14 @@ def test_list_without_title_returns_all_notes():
 def test_filter_trims_spaces_around_title():
     titles = [n["title"] for n in _two_notes().get("/api/notes", params={"title": " milk "}).json()]
     assert titles == ["Buy milk"]
+
+
+def test_title_with_nul_byte_is_refused():
+    response = client().post("/api/notes", json={"title": "bad\u0000title", "body": "x"})
+    assert response.status_code == 422
+    assert "NUL" in response.json()["detail"]
+
+
+def test_body_with_nul_byte_is_refused():
+    response = client().post("/api/notes", json={"title": "ok", "body": "x\u0000"})
+    assert response.status_code == 422
