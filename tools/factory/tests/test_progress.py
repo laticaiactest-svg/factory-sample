@@ -187,3 +187,19 @@ def test_watch_file_reports_each_change_once(tmp_path):
     stop.set()
     t.join()
     assert seen == ["- [ ] a\n", "- [x] a\n"]
+
+
+def test_watch_file_skips_a_file_caught_empty_mid_write(tmp_path):
+    """Writing truncates first: a read between truncate and write sees '' and must not post an empty checklist."""
+    import threading
+
+    from factory.progress import watch_file
+
+    f = tmp_path / "checklist.md"
+    f.write_text("")
+    seen, stop = [], threading.Event()
+    stop.set()
+    watch_file(f, seen.append, stop, 0.01)
+    f.write_text("- [x] a\n")
+    watch_file(f, seen.append, stop, 0.01)
+    assert seen == ["- [x] a\n"]

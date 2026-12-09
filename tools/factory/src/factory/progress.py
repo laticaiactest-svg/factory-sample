@@ -128,7 +128,7 @@ def watch_file(path, on_text, stop: threading.Event, interval: float = 15.0) -> 
             text = path.read_text()
         except OSError:
             return
-        if text != last:
+        if text and text != last:  # '' is a write caught between truncate and write
             last = text
             on_text(text)
 
