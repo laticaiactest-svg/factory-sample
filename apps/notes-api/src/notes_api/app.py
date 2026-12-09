@@ -48,6 +48,8 @@ def create_app(store=None, files=None) -> FastAPI:
         title = note.title.strip()
         if not title:
             raise HTTPException(status_code=422, detail="title must not be empty")
+        if "\x00" in title or "\x00" in note.body:
+            raise HTTPException(status_code=422, detail="title and body must not contain NUL characters")
         return store.add(title, slugify(title), note.body)
 
     def _note_or_404(note_id: int) -> dict:
