@@ -73,3 +73,14 @@ def test_api_lists_oldest_first():
 def test_page_renders_newest_note_first():
     # The page reverses the API list (oldest first) so the newest note is on top.
     assert "notes.slice().reverse()" in client().get("/").text
+
+
+def test_title_with_nul_byte_is_refused():
+    response = client().post("/api/notes", json={"title": "bad\u0000title", "body": "x"})
+    assert response.status_code == 422
+    assert "NUL" in response.json()["detail"]
+
+
+def test_body_with_nul_byte_is_refused():
+    response = client().post("/api/notes", json={"title": "ok", "body": "x\u0000"})
+    assert response.status_code == 422

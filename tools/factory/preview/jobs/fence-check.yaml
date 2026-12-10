@@ -1,5 +1,6 @@
-# The fence check (risk R1): a pod next to the app tries to reach AWS and the dev network. bootstrap.sh replaces
-# __PROBES__ with meta.json's probes (host:port pairs, e.g. the Jenkins controller's private address).
+# The fence check (risk R1): a pod next to the app tries to reach AWS and the dev network. vm_agent.py replaces
+# __PROBES__ with meta.json's probes (host:port pairs, e.g. the Jenkins controller's private address) and __WORK__
+# with the generation's folder, where the result lands (results/fence.json).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -15,10 +16,10 @@ spec:
         - name: check
           image: factory-e2e:preview
           imagePullPolicy: Never
-          command: ["sh", "-c", "python3 /preview/fence_check.py __PROBES__ > /results/fence.json"]
+          command: ["sh", "-c", "python3 /preview/fence_check.py __PROBES__ > /work/results/fence.json"]
           volumeMounts:
             - {name: preview, mountPath: /preview, readOnly: true}
-            - {name: results, mountPath: /results}
+            - {name: work, mountPath: /work}
       volumes:
         - {name: preview, hostPath: {path: /opt/preview, type: Directory}}
-        - {name: results, hostPath: {path: /opt/preview/results, type: Directory}}
+        - {name: work, hostPath: {path: __WORK__, type: Directory}}

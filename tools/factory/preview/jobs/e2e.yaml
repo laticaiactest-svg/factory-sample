@@ -1,4 +1,5 @@
-# The PR's UI tests (apps/<app>/tests/e2e) against the app's service. bootstrap.sh replaces __APP__.
+# The PR's UI tests (from the payload) against the app's URL (preview.toml). vm_agent.py replaces __URL__ and
+# __WORK__ (the generation's folder).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -14,16 +15,14 @@ spec:
         - name: tests
           image: factory-e2e:preview
           imagePullPolicy: Never
-          workingDir: /results/e2e
+          workingDir: /work/results/e2e
           env:
-            - {name: BASE_URL, value: "http://__APP__:8000"}
+            - {name: BASE_URL, value: "__URL__"}
           command:
             - sh
             - -c
-            - mkdir -p screenshots && pytest -q -p no:cacheprovider /preview/e2e-tests --junitxml=/results/e2e/e2e.xml
+            - mkdir -p screenshots && pytest -q -p no:cacheprovider /work/e2e-tests --junitxml=/work/results/e2e/e2e.xml
           volumeMounts:
-            - {name: preview, mountPath: /preview, readOnly: true}
-            - {name: results, mountPath: /results}
+            - {name: work, mountPath: /work}
       volumes:
-        - {name: preview, hostPath: {path: /opt/preview, type: Directory}}
-        - {name: results, hostPath: {path: /opt/preview/results, type: Directory}}
+        - {name: work, hostPath: {path: __WORK__, type: Directory}}

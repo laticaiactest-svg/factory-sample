@@ -3,9 +3,10 @@
 factory poll --starts starts.json             (job factory-poll; LINEAR_API_KEY, GH_TOKEN)
 factory run --ticket FLA-1 --mode new          (job factory-run; + CLAUDE_CODE_OAUTH_TOKEN)
 factory comment --pr 11 --body-file x.md       (post a text file as a PR comment)
-factory preview bundle --repo work/repo --pr 11 --sha <SHA> --out bundle.tar   (job factory-preview)
-factory preview up --pr 11 --sha <SHA> --bundle bundle.tar --out preview       (PREVIEW_BUCKET; GH_TOKEN)
-factory preview down --pr 11 | factory preview reap                          (factory-poll)
+factory preview start --ticket FLA-4 --repo factory                          (factory-run, while the agent codes)
+factory preview deploy --ticket FLA-4 --pr 15 --repo work/repo --comment     (factory-run, when the PR is ready)
+factory preview up --pr 11 --sha <SHA> --repo work/repo --comment            (factory-preview: start + deploy)
+factory preview down --ticket FLA-4 | reap | refresh                         (PREVIEW_BUCKET on every preview call)
 """
 
 import argparse
@@ -63,16 +64,8 @@ def apply_actions(
             linear.comment(a.ticket_id, a.text)
         elif a.kind == "start":
             starts.append(a.params)
-        elif a.kind in ("preview", "preview_down"):
-            view = prs[a.pr]
-            if a.kind == "preview":
-                starts.append(a.params)  # factory-poll's Jenkinsfile starts params["JOB"]
-                view.state_comment.preview_sha = a.params["SHA"]
-            else:
-                print(f"terminated {preview_down(a.pr)} (PR {a.pr})")
-                view.state_comment.preview_sha = ""
-            if view.state_comment_id:
-                github.edit_comment(view.state_comment_id, render_state(view.state_comment))
+        elif a.kind == "preview_down":
+            print(f"terminated {preview_down(a.params['KEY'])} ({a.params['KEY']})")
     starts_file.write_text(json.dumps(starts))
 
 
@@ -88,10 +81,16 @@ def cmd_poll(args) -> int:
     runs, cost = day_usage([v.state_comment for v in prs.values()], today)
     print(f"tickets={len(tickets)} prs={len(prs)} runs_today={runs} cost_today=${cost:.2f}")
     now = datetime.now(UTC)
-    actions = plan(
-        tickets, list(prs.values()), free_slots(tickets, now=now), runs_today=runs, cost_today=cost, now=now
-    )
     previews = _previews_or_none()
+    actions = plan(
+        tickets,
+        list(prs.values()),
+        free_slots(tickets, now=now),
+        runs_today=runs,
+        cost_today=cost,
+        now=now,
+        live_previews=previews.live_keys() if previews else frozenset(),
+    )
     apply_actions(
         actions,
         linear,
@@ -99,10 +98,11 @@ def cmd_poll(args) -> int:
         Path(args.starts),
         prs,
         dry_run=args.dry_run,
-        preview_down=previews.down if previews else (lambda pr: []),
+        preview_down=previews.down if previews else (lambda key: []),
     )
     if previews and not args.dry_run:
         print(f"reaped: {previews.reap()}")
+        print(f"inboxes re-signed: {previews.refresh()}")
     return 0
 
 
@@ -221,38 +221,61 @@ def _previews():
     )
 
 
-def cmd_preview(args) -> int:
-    from factory import preview
-    from factory.preview_bundle import BundleSpec, build
+def _spec(args, out: Path):
+    from factory.preview_bundle import BundleSpec
 
-    if args.action == "bundle":
-        meta = build(
-            BundleSpec(
-                repo=Path(args.repo),
-                app=args.app,
-                out=Path(args.out),
-                pr=int(args.pr),
-                sha=args.sha,
-                arch=args.arch,
-                mirror=args.mirror,
-                probes=tuple(args.probe),
-            )
-        )
-        print(json.dumps(meta, indent=2))
-        return 0
+    return BundleSpec(
+        repo=Path(args.repo),
+        app=args.app,
+        out=out,
+        pr=int(args.pr or 0),
+        sha=args.sha,
+        arch=args.arch,
+        mirror=args.mirror,
+        probes=tuple(args.probe),
+    )
+
+
+def cmd_preview(args) -> int:
+    from factory import preview, preview_app, preview_bundle
+
     previews = _previews()
+    key = preview.vm_key(ticket=args.ticket or None, pr=int(args.pr) if args.pr else None)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
     if args.action == "down":
-        print(f"terminated: {previews.down(int(args.pr))}")
+        print(f"terminated: {previews.down(key)}")
         return 0
     if args.action == "reap":
         print(f"terminated: {previews.reap()}")
         return 0
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
+    if args.action == "refresh":
+        print(f"re-signed: {previews.refresh()}")
+        return 0
     try:
-        result = previews.up(pr=int(args.pr), sha=args.sha, bundle=args.bundle)
+        if args.action in ("start", "up") and not previews.live(key):
+            previews.ensure_room(key)  # before a 1.5 GB build that would be wasted
+            spec = _spec(args, out / "base.tar")
+            base_key = preview_bundle.base_key(spec)
+            meta = previews.cached_base(base_key)
+            if meta is None:
+                meta = preview_bundle.build_base(spec)
+                previews.store_base(base_key, str(spec.out), meta)
+                print(f"built the base {base_key} and cached it", flush=True)
+            else:
+                print(f"the base {base_key} comes from the cache", flush=True)
+            size = preview_app.load(spec.repo, spec.app).instance_type
+            vm = previews.start(key, base_key, meta["base_images"], instance_type=size)
+            print(f"preview VM {vm.instance_id} ({vm.ip}) for {key}, run {vm.run}")
+        if args.action == "start":
+            return 0
+        preview_bundle.build_payload(_spec(args, out / "payload.tar"), previews.base_images(key))
+        result = previews.deploy(key, str(out / "payload.tar"))
     except preview.PreviewError as e:
         result = preview.Result(False, {"status": "failed", "failed_step": str(e)})
+        if args.action == "start":
+            print(f"no preview VM: {e}")
+            return 1
     preview.write_files(result, out)
     text = preview.summary(result, args.sha)
     (out / "summary.md").write_text(text)
@@ -260,7 +283,7 @@ def cmd_preview(args) -> int:
         json.dumps({"ok": result.ok, "url": result.url, "instance": result.instance_id})
     )
     print(text)
-    if args.comment:
+    if args.comment and args.pr:
         from factory.github import GitHub
 
         GitHub().comment(int(args.pr), text)
@@ -286,8 +309,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--pr", required=True)
     c.add_argument("--body-file", required=True)
     pv = sub.add_parser("preview")
-    pv.add_argument("action", choices=["bundle", "up", "down", "reap"])
-    pv.add_argument("--pr", default="")
+    pv.add_argument("action", choices=["start", "deploy", "up", "down", "reap", "refresh"])
+    pv.add_argument("--ticket", default="", help="The VM key for factory runs: ticket-fla-4")
+    pv.add_argument("--pr", default="", help="The PR to comment on; the VM key when there is no ticket")
     pv.add_argument("--sha", default="")
     pv.add_argument("--repo", default="work/repo")
     pv.add_argument("--app", default="notes-api")
@@ -296,7 +320,6 @@ def main(argv: list[str] | None = None) -> int:
         "--mirror", default="", help="Prefix for Docker official images, e.g. <ECR>/ecr-public/docker/library"
     )
     pv.add_argument("--probe", action="append", default=[], help="host:port the fence check must not reach")
-    pv.add_argument("--bundle", default="bundle.tar")
     pv.add_argument("--out", default="preview")
     pv.add_argument("--comment", action="store_true", help="Post the summary on the PR")
     args = p.parse_args(argv)
