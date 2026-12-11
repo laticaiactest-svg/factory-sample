@@ -10,7 +10,8 @@ The VM has no instance profile and no route to the agents. Presigned URLs end wi
 hours), so the poll calls `refresh` every 2 minutes: it re-signs every live VM's inbox, and each inbox holds the URL
 for the next read.
 
-S3 layout: previews/<key>/<run>/{base.tar, desired.json, inbox.json, payload-<g>.tar, results-<g>.tar.gz}.
+S3 layout: previews/<key>/<run>/{desired.json, inbox.json, payload-<g>.tar, results-<g>.tar.gz}, and the shared base
+cache previews/bases/<base key>/{base.tar, base.json}.
 Example: key ticket-fla-4, run 20261207T221500Z (the launch time), generation 2 after one rework round.
 """
 
@@ -31,8 +32,10 @@ TAG = "latica:factory-preview"  # the VM key: ticket-fla-4 or pr-11
 RUN_TAG = "latica:preview-run"  # the launch time: the S3 folder of this VM
 MAX_LIVE = 3  # previews at once; the prototype's cap
 URL_TTL_S = 6 * 3600  # asked for; S3 ends a URL earlier when the signer's session ends
-WAIT_S = 15 * 60  # risk R6: a deploy that has no results in 15 minutes fails
+WAIT_S = 15 * 60  # risk R6: a deploy that has no results in 15 minutes fails; the clock starts after the boot
+BOOT_WAIT_S = 12 * 60  # a VM that has not booted 12 minutes after a deploy was queued fails
 POLL_S = 10
+FIND_S = 60  # EC2's search lags a launch by seconds; a VM missing for a minute is really missing
 REAP_AFTER = timedelta(days=7)
 NODE_PORT = 30080
 LIVE_STATES = ["pending", "running", "stopping", "stopped"]
@@ -50,7 +53,6 @@ def paths(key: str, run: str) -> dict:
     prefix = f"previews/{key}/{run}/"
     return {
         "prefix": prefix,
-        "base": prefix + "base.tar",
         "desired": prefix + "desired.json",
         "inbox": prefix + "inbox.json",
         "payload": lambda g: f"{prefix}payload-{g}.tar",
@@ -64,11 +66,13 @@ def user_data(base_url: str, inbox_url: str) -> str:
         "#!/bin/bash\n"
         "# factory preview: download the base bundle, boot, then follow the inbox. No AWS identity on this VM.\n"
         "set -euo pipefail\n"
+        "# The log also goes to the serial console: `aws ec2 get-console-output` is the only window into this VM.\n"
+        "exec > >(tee -a /var/log/preview-bootstrap.log >/dev/console) 2>&1\n"
         "mkdir -p /opt/preview && cd /opt/preview\n"
         f"curl -fsS --retry 5 -o base.tar {shlex.quote(base_url)}\n"
         "tar xf base.tar && rm base.tar\n"
         f"export INBOX_URL={shlex.quote(inbox_url)}\n"
-        "exec bash ./bootstrap.sh >/var/log/preview-bootstrap.log 2>&1\n"
+        "exec bash ./bootstrap.sh\n"
     )
 
 
@@ -86,6 +90,7 @@ class Result:
     instance_id: str = ""
     url: str = ""
     files: dict[str, bytes] = field(default_factory=dict)
+    terminated: bool = False  # the preview terminated the VM; otherwise it stays for the next deploy
 
 
 def _read_results(data: bytes) -> tuple[dict, dict[str, bytes]]:
@@ -95,6 +100,13 @@ def _read_results(data: bytes) -> tuple[dict, dict[str, bytes]]:
             if member.isfile():
                 files[member.name.removeprefix("./")] = tar.extractfile(member).read()
     return json.loads(files.get("status.json", b"{}") or b"{}"), files
+
+
+def base_paths(base_key: str) -> dict:
+    """The shared base cache: one base bundle per key (preview_bundle.base_key), for every VM that boots from it.
+    base.json is written after base.tar, so a base.json means a complete base."""
+    prefix = f"previews/bases/{base_key}/"
+    return {"tar": prefix + "base.tar", "meta": prefix + "base.json"}
 
 
 def _tag(instance: dict, key: str) -> str:
@@ -109,6 +121,7 @@ class Preview:
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     sleep: Callable[[float], None] = time.sleep
     wait_s: int = WAIT_S
+    boot_wait_s: int = BOOT_WAIT_S
     poll_s: int = POLL_S
 
     # --- EC2 ---------------------------------------------------------------------------------------------------
@@ -155,6 +168,7 @@ class Preview:
             "generation": g,
             "payload": self._url("get_object", p["payload"](g)) if g else "",
             "results": self._url("put_object", p["results"](g)),
+            "boot": self._url("put_object", p["results"](0)),
             "next": self._url("get_object", p["inbox"]),
             "stop": False,
         }
@@ -169,8 +183,21 @@ class Preview:
                 f"{len(others)} previews are live ({', '.join(sorted(others))}); the cap is {MAX_LIVE}"
             )
 
-    def start(self, key: str, base: str, base_images: list[str]) -> Vm:
-        """Launch the VM for `key`, or return the one that runs. `base` is the base bundle on disk."""
+    def cached_base(self, base_key: str) -> dict | None:
+        """The meta of the cached base with this key, or None when the cache has none."""
+        meta = base_paths(base_key)["meta"]
+        return self._read_json(meta) if self._exists(meta) else None
+
+    def store_base(self, base_key: str, path: str, meta: dict) -> None:
+        b = base_paths(base_key)
+        self.s3.upload_file(Filename=path, Bucket=self.bucket, Key=b["tar"])
+        self._write_json(b["meta"], meta)
+
+    def start(self, key: str, base_key: str, base_images: list[str], instance_type: str = "") -> Vm:
+        """Launch the VM for `key`, or return the one that runs. The VM boots from the cached base `base_key`.
+
+        `instance_type` (preview.toml) overrides the launch template's size. Example: m6i.xlarge for Research Pulse.
+        """
         running = self.live(key)
         if running:
             i = running[0]
@@ -178,16 +205,19 @@ class Preview:
         self.ensure_room(key)
         run = self.now().strftime("%Y%m%dT%H%M%SZ")
         p = paths(key, run)
-        self.s3.upload_file(Filename=base, Bucket=self.bucket, Key=p["base"])
-        desired = {"generation": 0, "base_images": base_images}
+        desired = {"generation": 0, "base": base_key, "base_images": base_images}
         self._write_json(p["desired"], desired)
         self._write_inbox(key, run, desired)
         tags = [{"Key": TAG, "Value": key}, {"Key": RUN_TAG, "Value": run}]
+        size = {"InstanceType": instance_type} if instance_type else {}
         launched = self.ec2.run_instances(
+            **size,
             LaunchTemplate={"LaunchTemplateName": LAUNCH_TEMPLATE, "Version": "$Default"},
             MinCount=1,
             MaxCount=1,
-            UserData=user_data(self._url("get_object", p["base"]), self._url("get_object", p["inbox"])),
+            UserData=user_data(
+                self._url("get_object", base_paths(base_key)["tar"]), self._url("get_object", p["inbox"])
+            ),
             TagSpecifications=[
                 {
                     "ResourceType": "instance",
@@ -203,9 +233,12 @@ class Preview:
         return Vm(launched["InstanceId"], launched.get("PrivateIpAddress", ""), run)
 
     def _vm(self, key: str) -> dict:
-        running = self.live(key)
-        if not running:
-            raise PreviewError(f"no preview VM for {key}; run `factory preview start` first")
+        waited = 0
+        while not (running := self.live(key)):
+            if waited >= FIND_S:
+                raise PreviewError(f"no preview VM for {key}; run `factory preview start` first")
+            self.sleep(self.poll_s)
+            waited += self.poll_s
         return running[0]
 
     def base_images(self, key: str) -> list[str]:
@@ -223,11 +256,21 @@ class Preview:
         self._write_inbox(key, run, desired)
         print(f"deploying generation {g} to {instance} ({ip})", flush=True)
 
+        booted = self._wait_for_boot(p)
+        if booted is not None:
+            self._terminate([instance])
+            return Result(False, booted, instance, terminated=True)
+
         waited = 0
-        while not self.s3.list_objects_v2(Bucket=self.bucket, Prefix=p["results"](g))["KeyCount"]:
+        while not self._exists(p["results"](g)):
             if waited >= self.wait_s:
                 self._terminate([instance])
-                return Result(False, {"status": "failed", "failed_step": "no results in time"}, instance)
+                return Result(
+                    False,
+                    {"status": "failed", "failed_step": "no results in time"},
+                    instance,
+                    terminated=True,
+                )
             self.sleep(self.poll_s)
             waited += self.poll_s
 
@@ -238,14 +281,30 @@ class Preview:
             # The boot failed and answered this generation: the VM is useless.
             status["failed_step"] = f"boot: {status.get('failed_step', 'unknown')}"
             self._terminate([instance])
-            return Result(False, status, instance, "", files)
+            return Result(False, status, instance, "", files, terminated=True)
         if status.get("status") == "ready" and status.get("fence", {}).get("passed") is not True:
             self._terminate([instance])  # a leaky preview never stays up (risk R1)
-            return Result(False, status, instance, "", files)
+            return Result(False, status, instance, "", files, terminated=True)
         url = f"http://{ip}:{NODE_PORT}" if status.get("status") == "ready" else ""
         ok = status.get("status") == "ready" and status.get("e2e", {}).get("exit_code") == 0
         # A failed deploy or failed UI tests keep the VM: the next push deploys into it again.
         return Result(ok, status, instance, url, files)
+
+    def _exists(self, key: str) -> bool:
+        return bool(self.s3.list_objects_v2(Bucket=self.bucket, Prefix=key)["KeyCount"])
+
+    def _wait_for_boot(self, p: dict) -> dict | None:
+        """Wait for the boot results (results 0). None when the VM booted; otherwise the failed status."""
+        waited = 0
+        while not self._exists(p["results"](0)):
+            if waited >= self.boot_wait_s:
+                return {"status": "failed", "failed_step": "no boot in time"}
+            self.sleep(self.poll_s)
+            waited += self.poll_s
+        status, _ = _read_results(self.s3.get_object(Bucket=self.bucket, Key=p["results"](0))["Body"].read())
+        if status.get("status") == "ready":
+            return None
+        return status | {"failed_step": f"boot: {status.get('failed_step', 'unknown')}"}
 
     def refresh(self) -> list[str]:
         """Re-sign the inbox of every live VM, so its URLs never expire. The poll runs this every 2 minutes."""
@@ -271,8 +330,11 @@ def summary(result: Result, sha: str) -> str:
     elif s.get("status") == "ready":
         lines.append("**No preview:** the fence check found an open path; the VM was terminated.")
     else:
+        where = "the VM is gone." if result.terminated else "the VM stays up for the next deploy."
+        if not result.instance_id:
+            where = ""
         lines.append(
-            f"**No preview:** the bootstrap failed at *{s.get('failed_step', 'unknown')}*; the VM is gone."
+            f"**No preview:** the preview failed at *{s.get('failed_step', 'unknown')}*. {where}".rstrip()
         )
     if s.get("fidelity"):
         lines.append(f"**What this preview runs:** {s['fidelity']}")

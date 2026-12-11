@@ -1,5 +1,5 @@
-# The PR's UI tests (apps/<app>/tests/e2e, in the payload) against the app's service. vm_agent.py replaces __APP__
-# and __WORK__ (the generation's folder).
+# The PR's UI tests (from the payload) against the app's URL (preview.toml). vm_agent.py replaces __URL__ and
+# __WORK__ (the generation's folder).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -17,7 +17,7 @@ spec:
           imagePullPolicy: Never
           workingDir: /work/results/e2e
           env:
-            - {name: BASE_URL, value: "http://__APP__:8000"}
+            - {name: BASE_URL, value: "__URL__"}
           command:
             - sh
             - -c

@@ -11,6 +11,7 @@ from factory.preview import Preview, PreviewError
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 RUN = "20261207T120000Z"
+BASE_KEY = "0123456789abcdef"
 KEY = "ticket-fla-4"
 SHA = "abc123def4567890abc123def4567890abc12345"
 BUCKET = "latica-factory-preview"
@@ -106,18 +107,26 @@ GOOD = {
 }
 
 
-def make(ec2=None, s3=None, vm=None, sleeps=None):
-    """`vm` plays the VM: on each sleep it answers the generation the inbox names with that status."""
+BOOTED = {"generation": 0, "status": "ready", "timings": {"boot": 95}}
+
+
+def make(ec2=None, s3=None, vm=None, sleeps=None, boot=True):
+    """`vm` plays the VM: on each sleep it reports its boot (when `boot`), then answers the generation the inbox
+    names with that status."""
     s3 = s3 if s3 is not None else FakeS3()
     slept = sleeps if sleeps is not None else []
 
     def sleep(seconds):
         slept.append(seconds)
+        if boot:
+            s3.objects[preview.paths(KEY, RUN)["results"](0)] = results_tar(BOOTED)
         if vm is not None:
             g = s3.inbox()["generation"]
             s3.objects[preview.paths(KEY, RUN)["results"](g)] = results_tar(vm | {"generation": g})
 
-    return Preview(ec2=ec2 or FakeEc2(), s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60)
+    return Preview(
+        ec2=ec2 or FakeEc2(), s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60, boot_wait_s=60
+    )
 
 
 def live_vm():
@@ -128,7 +137,9 @@ def started(s3=None):
     """A VM that start() launched: its desired state and inbox are in S3."""
     s3 = s3 if s3 is not None else FakeS3()
     ec2 = FakeEc2()
-    make(ec2=ec2, s3=s3).start(KEY, "base.tar", base_images=["postgres:17"])
+    p = make(ec2=ec2, s3=s3)
+    p.store_base(BASE_KEY, "base.tar", {"base_images": ["postgres:17"]})
+    p.start(KEY, BASE_KEY, base_images=["postgres:17"])
     return ec2, s3
 
 
@@ -142,7 +153,6 @@ def test_a_vm_key_names_the_ticket_or_the_pr():
 
 def test_paths_put_each_vm_run_in_its_own_folder():
     p = preview.paths(KEY, RUN)
-    assert p["base"] == f"previews/{KEY}/{RUN}/base.tar"
     assert p["inbox"] == f"previews/{KEY}/{RUN}/inbox.json"
     assert p["payload"](3) == f"previews/{KEY}/{RUN}/payload-3.tar"
     assert p["results"](3) == f"previews/{KEY}/{RUN}/results-3.tar.gz"
@@ -152,6 +162,15 @@ def test_user_data_downloads_the_base_and_starts_with_the_inbox():
     text = preview.user_data("https://s3/get?a=1&b=2", "https://s3/inbox?a=1&b=2")
     assert "'https://s3/get?a=1&b=2'" in text and "INBOX_URL='https://s3/inbox?a=1&b=2'" in text
     assert "bootstrap.sh" in text and len(text.encode()) < 16 * 1024
+
+
+def test_user_data_copies_the_vm_log_to_the_serial_console():
+    """FLA-5: the VM has no identity and no shell access; after the run job terminated it, nothing told why it was
+    silent. `aws ec2 get-console-output` reads the serial console, also for a terminated VM for a while."""
+    text = preview.user_data("https://s3/get", "https://s3/inbox")
+    assert "tee -a /var/log/preview-bootstrap.log >/dev/console" in text
+    # The redirect comes first, so the download and the unpacking show up too.
+    assert text.index("/dev/console") < text.index("curl")
 
 
 # --- start ----------------------------------------------------------------------------------------------------
@@ -165,7 +184,22 @@ def test_start_launches_from_the_template_with_the_key_and_run_tags_and_no_ident
     tags = {t["Key"]: t["Value"] for t in run["TagSpecifications"][0]["Tags"]}
     assert tags[preview.TAG] == KEY and tags[preview.RUN_TAG] == RUN
     assert {s["ResourceType"] for s in run["TagSpecifications"]} == {"instance", "volume"}
-    assert f"previews/{KEY}/{RUN}/base.tar" in s3.objects
+    assert not any(k.startswith(f"previews/{KEY}/") and k.endswith(".tar") for k in s3.objects)
+    assert f"previews/bases/{BASE_KEY}/base.tar" in run["UserData"]
+
+
+def test_start_launches_the_apps_vm_size_when_it_names_one():
+    ec2 = FakeEc2()
+    p = make(ec2=ec2, s3=FakeS3())
+    p.start(KEY, BASE_KEY, base_images=[], instance_type="m6i.xlarge")
+    run = next(c[1] for c in ec2.calls if c[0] == "run")
+    assert run["InstanceType"] == "m6i.xlarge"
+
+
+def test_start_keeps_the_templates_vm_size_by_default():
+    ec2, _ = started()
+    run = next(c[1] for c in ec2.calls if c[0] == "run")
+    assert "InstanceType" not in run
 
 
 def test_start_writes_generation_0_into_the_inbox():
@@ -173,6 +207,7 @@ def test_start_writes_generation_0_into_the_inbox():
     box = s3.inbox()
     assert box["generation"] == 0 and box["payload"] == "" and box["stop"] is False
     assert box["results"].startswith(f"https://s3/put_object/previews/{KEY}/{RUN}/results-0")
+    assert box["boot"].startswith(f"https://s3/put_object/previews/{KEY}/{RUN}/results-0")
     assert box["next"].startswith(f"https://s3/get_object/previews/{KEY}/{RUN}/inbox.json")
 
 
@@ -239,12 +274,36 @@ def test_a_failed_boot_terminates_the_vm():
     boot = {"generation": 0, "status": "failed", "failed_step": "k3s ready", "timings": {}}
 
     def sleep(seconds):
-        s3.objects[preview.paths(KEY, RUN)["results"](1)] = results_tar(boot)
+        s3.objects[preview.paths(KEY, RUN)["results"](0)] = results_tar(boot)
 
-    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60)
+    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60, boot_wait_s=60)
     result = p.deploy(KEY, "payload.tar")
     assert not result.ok and ("terminate", ["i-new"]) in ec2.calls
-    assert "boot" in result.status["failed_step"]
+    assert result.status["failed_step"] == "boot: k3s ready"
+
+
+def test_the_deploy_wait_starts_after_the_boot():
+    """FLA-5: the VM booted for minutes inside the run job's 15-minute deploy wait. The boot has its own limit."""
+    ec2, s3 = started()
+    rounds = []
+
+    def sleep(seconds):
+        rounds.append(seconds)
+        if len(rounds) == 5:  # the boot takes 50 s of the 60 s boot limit
+            s3.objects[preview.paths(KEY, RUN)["results"](0)] = results_tar(BOOTED)
+        if len(rounds) == 10:  # the deploy takes 50 s more: 100 s in all, past the 60 s deploy limit
+            s3.objects[preview.paths(KEY, RUN)["results"](1)] = results_tar(GOOD | {"generation": 1})
+
+    p = Preview(ec2=ec2, s3=s3, bucket=BUCKET, now=lambda: NOW, sleep=sleep, wait_s=60, boot_wait_s=60)
+    assert p.deploy(KEY, "payload.tar").ok
+
+
+def test_no_boot_in_time_terminates_the_vm():
+    ec2, s3 = started()
+    sleeps = []
+    result = make(ec2=ec2, s3=s3, sleeps=sleeps, boot=False).deploy(KEY, "payload.tar")
+    assert result.status["failed_step"] == "no boot in time"
+    assert ("terminate", ["i-new"]) in ec2.calls and sum(sleeps) >= 60
 
 
 def test_a_failed_deploy_or_failed_ui_tests_keep_the_vm():
@@ -332,3 +391,76 @@ def test_summary_of_an_open_fence_names_the_fence():
     }
     text = preview.summary(make(ec2=ec2, s3=s3, vm=bad).deploy(KEY, "payload.tar"), SHA)
     assert "fence check found an open path" in text and "bootstrap failed" not in text
+
+
+class LaggingEc2(FakeEc2):
+    """EC2's search lags a launch: factory-preview #6 launched a VM, and the same second's search found nothing."""
+
+    def __init__(self, hidden_reads):
+        super().__init__()
+        self.hidden_reads = hidden_reads
+
+    def describe_instances(self, Filters):
+        if self.hidden_reads:
+            self.hidden_reads -= 1
+            return {"Reservations": []}
+        return super().describe_instances(Filters)
+
+
+def test_a_just_launched_vm_is_found_after_ec2_catches_up():
+    s3 = FakeS3()
+    ec2 = LaggingEc2(hidden_reads=0)
+    make(ec2=ec2, s3=s3).start(KEY, "base.tar", base_images=["postgres:17"])
+    ec2.hidden_reads = 3
+    sleeps = []
+    assert make(ec2=ec2, s3=s3, sleeps=sleeps).base_images(KEY) == ["postgres:17"]
+    assert len(sleeps) == 3
+
+
+def test_a_vm_that_never_shows_up_fails_after_a_minute():
+    sleeps = []
+    with pytest.raises(PreviewError, match="no preview VM"):
+        make(ec2=LaggingEc2(hidden_reads=1000), sleeps=sleeps).deploy(KEY, "payload.tar")
+    assert 60 <= sum(sleeps) <= 70
+
+
+def test_the_summary_says_the_vm_is_gone_only_when_it_was_terminated():
+    ec2, s3 = started()
+    kept = make(ec2=ec2, s3=s3, vm={"status": "failed", "failed_step": "app ready", "timings": {}})
+    text = preview.summary(kept.deploy(KEY, "payload.tar"), SHA)
+    assert "app ready" in text and "is gone" not in text and "stays up" in text
+
+    ec2, s3 = started()
+    text = preview.summary(make(ec2=ec2, s3=s3, boot=False).deploy(KEY, "payload.tar"), SHA)
+    assert "no boot in time" in text and "the VM is gone" in text
+
+    text = preview.summary(preview.Result(False, {"status": "failed", "failed_step": "no preview VM"}), SHA)
+    assert "is gone" not in text and "stays up" not in text
+
+
+# --- the base cache ---------------------------------------------------------------------------------------------
+
+
+def test_a_base_is_cached_only_after_its_upload_finished():
+    s3 = FakeS3()
+    p = make(s3=s3)
+    assert p.cached_base(BASE_KEY) is None
+    order = []
+    s3.upload_file = lambda Filename, Bucket, Key: order.append(Key)
+    put = s3.put_object
+    s3.put_object = lambda Bucket, Key, Body, **kw: (order.append(Key), put(Bucket, Key, Body))
+    p.store_base(BASE_KEY, "base.tar", {"base_images": ["postgres:17"]})
+    assert order == [f"previews/bases/{BASE_KEY}/base.tar", f"previews/bases/{BASE_KEY}/base.json"]
+    assert p.cached_base(BASE_KEY) == {"base_images": ["postgres:17"]}
+
+
+def test_two_vms_share_one_cached_base():
+    s3 = FakeS3()
+    ec2 = FakeEc2()
+    p = make(ec2=ec2, s3=s3)
+    p.store_base(BASE_KEY, "base.tar", {"base_images": []})
+    p.start(KEY, BASE_KEY, base_images=[])
+    p.start("ticket-fla-6", BASE_KEY, base_images=[])
+    runs = [c[1]["UserData"] for c in ec2.calls if c[0] == "run"]
+    assert len(runs) == 2 and all(f"previews/bases/{BASE_KEY}/base.tar" in u for u in runs)
+    assert sum(1 for k in s3.objects if k.endswith(".tar")) == 1

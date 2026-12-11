@@ -11,8 +11,11 @@ VPC (`172.23.0.0/20`), and no route joins the two VPCs. So the agent and the VM 
 objects in the preview bucket, under `previews/<key>/<run>/`. The key names the ticket (`ticket-fla-4`), or the PR
 for a manual preview (`pr-11`); the run is the launch time.
 
-1. When the agent starts, `factory preview start` builds the base bundle from main (k3s, the base images, the fence,
-   `vm_agent.py`) and launches the VM from the launch template `latica-factory-preview`.
+1. When the agent starts, `factory preview start` takes the base bundle (k3s, the base images, the fence,
+   `vm_agent.py`) from the cache `previews/bases/<base key>/`, or builds it from main and caches it. Then
+   `start` launches the VM from the launch template `latica-factory-preview`. The base key hashes everything in the
+   base and the ISO week. Example: two tickets in the same week share one base; a change to `vm_agent.py` or a new
+   week builds a new one. The bucket expires every object after 7 days, old bases too.
 2. The VM boots k3s while the agent codes, then reads its inbox (`inbox.json`) through a presigned URL.
 3. When the PR is ready, `factory preview deploy` builds a payload from the PR's commit (the app image, the rendered
    chart, the UI tests) and writes it into the inbox as the next generation.

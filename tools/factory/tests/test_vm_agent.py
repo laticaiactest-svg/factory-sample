@@ -11,6 +11,7 @@ def inbox(generation, payload="", stop=False, n=1):
             "generation": generation,
             "payload": payload,
             "results": f"https://s3/put/results-{generation}?n={n}",
+            "boot": f"https://s3/put/results-0?n={n}",
             "next": f"https://s3/get/inbox?n={n}",
             "stop": stop,
         }
@@ -93,12 +94,22 @@ def test_stop_ends_the_loop():
     assert a.step() is False
 
 
-def test_a_late_vm_skips_the_boot_report_and_deploys():
-    """The run job may queue generation 1 before the VM finished booting."""
+def test_a_late_vm_reports_its_boot_then_deploys():
+    """The run job may queue generation 1 before the VM finished booting (FLA-5). The boot report still goes out
+    first, so the run job knows the VM is up and starts its deploy wait only then."""
     world = World([inbox(1, "p1")])
     agent(world).step()
     assert world.deploys == [(1, "p1")]
-    assert [u for u, _ in world.puts] == ["https://s3/put/results-1?n=1"]
+    assert [u for u, _ in world.puts] == ["https://s3/put/results-0?n=1", "https://s3/put/results-1?n=1"]
+
+
+def test_the_vm_limits_fit_inside_the_run_jobs_deploy_wait():
+    """FLA-5: rollout 420 s + fence 120 s + UI tests 600 s outlasted the run job's 15 minutes, and the job
+    terminated the VM before its results came. The VM must always answer first, with 2 minutes to spare for the
+    payload download, the image import and the upload."""
+    from factory import preview, vm_agent
+
+    assert vm_agent.ROLLOUT_S + vm_agent.FENCE_S + vm_agent.E2E_S + 120 <= preview.WAIT_S
 
 
 # --- one deploy ---------------------------------------------------------------------------------------------
@@ -129,7 +140,8 @@ def test_a_deploy_resets_the_namespace_then_applies_the_app_and_runs_the_checks(
         "delete namespace preview",
         "apply -f",
         "apply -n preview -f",
-        "rollout status deploy/notes-api",
+        "wait --for=condition=Available deploy --all",
+        "wait --for=condition=Complete job --all",
         "fence-check",
         "e2e",
     ]
@@ -140,7 +152,7 @@ def test_a_deploy_resets_the_namespace_then_applies_the_app_and_runs_the_checks(
 
 
 def test_a_deploy_that_never_gets_ready_reports_the_step(tmp_path):
-    sh = Shell(fail_on="rollout status")
+    sh = Shell(fail_on="condition=Available")
     gen = tmp_path / "gen-4"
     gen.mkdir()
     (gen / "meta.json").write_text(json.dumps({"app": "notes-api", "fidelity": "", "probes": []}))
@@ -150,9 +162,77 @@ def test_a_deploy_that_never_gets_ready_reports_the_step(tmp_path):
     assert not any("e2e" in c for c in sh.cmds)
 
 
-def test_a_failed_boot_reports_to_whatever_generation_waits():
-    """The run job may already wait for generation 1; a failed boot must answer there, or the job waits 15 minutes."""
+def test_a_failed_boot_reports_to_the_boot_url():
+    """The run job watches results-0 while it waits for the boot; a failed boot answers there."""
     world = World([None, inbox(1, "p1")])
     assert agent(world).report_boot_only(attempts=3) is True
-    assert world.puts == [("https://s3/put/results-1?n=1", "/opt/preview/boot/results.tar.gz")]
+    assert world.puts == [("https://s3/put/results-0?n=1", "/opt/preview/boot/results.tar.gz")]
     assert world.deploys == []
+
+
+def test_an_upload_sends_no_content_type_that_the_url_did_not_sign(tmp_path):
+    """FLA-5: every upload from the VM got 403. urllib adds Content-Type: application/x-www-form-urlencoded to a
+    request with a body, and a SigV2 presigned URL signs the Content-Type, which was empty at signing."""
+    import http.server
+    import threading
+
+    from factory import vm_agent
+
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_PUT(self):
+            seen["content_type"] = self.headers.get("Content-Type", "")
+            seen["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    path = tmp_path / "results.tar.gz"
+    path.write_bytes(b"results")
+    vm_agent._put(f"http://127.0.0.1:{server.server_port}/results-0.tar.gz?Signature=x", str(path))
+    server.server_close()
+    assert seen == {"content_type": "", "body": b"results"}
+
+
+def test_the_ui_tests_get_the_apps_url_and_the_logs_cover_every_deployment(tmp_path):
+    """Research Pulse: a router in front of five Deployments; the tests start at the router."""
+    sh = Shell()
+    gen = tmp_path / "gen-5"
+    gen.mkdir()
+    meta = {"app": "researchpulse", "url": "http://research-pulse-router", "fidelity": "", "probes": []}
+    (gen / "meta.json").write_text(json.dumps(meta))
+    deploy_generation(5, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
+    e2e = next(c for c in sh.cmds if "e2e.yaml" in c)
+    assert "s|__URL__|http://research-pulse-router|" in e2e
+    logs = next(c for c in sh.cmds if "app.log" in c)
+    assert "get deploy -o name" in logs and "--prefix" in logs
+
+
+def test_a_failed_job_of_the_app_reports_the_step(tmp_path):
+    """Example: db-migrate fails; the preview says so instead of running UI tests against an empty schema."""
+    sh = Shell(fail_on="condition=Complete")
+    gen = tmp_path / "gen-6"
+    gen.mkdir()
+    (gen / "meta.json").write_text(json.dumps({"app": "researchpulse", "fidelity": "", "probes": []}))
+    status = deploy_generation(6, gen, base=tmp_path, sh=sh, wait_job=lambda name, limit: True)
+    assert status["failed_step"] == "app jobs"
+
+
+def test_an_app_without_jobs_does_not_wait_for_any():
+    """factory-preview #17: kubectl wait --all fails with "no matching resources" when the app has no Job (notes-api).
+    The wait must run only when a Job exists."""
+    sh = Shell()
+    import tempfile
+    from pathlib import Path
+
+    gen = Path(tempfile.mkdtemp()) / "gen-7"
+    gen.mkdir()
+    (gen / "meta.json").write_text(json.dumps({"app": "notes-api", "fidelity": "", "probes": []}))
+    deploy_generation(7, gen, base=gen.parent, sh=sh, wait_job=lambda name, limit: True)
+    wait = next(c for c in sh.cmds if "condition=Complete" in c)
+    assert wait.startswith("if k3s kubectl -n preview get job -o name | grep -q .; then ")

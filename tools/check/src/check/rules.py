@@ -17,7 +17,8 @@ from check.diff import FileChange
 GUARDED = [
     ".github/*",
     "tools/*",
-    "*/chart/values-preview.yaml",
+    "*/values-preview.yaml",  # wherever an app keeps its chart
+    "apps/*/preview.toml",
     "AGENTS.md",
     "*/AGENTS.md",
     "pyproject.toml",

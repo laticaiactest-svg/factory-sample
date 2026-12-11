@@ -5,7 +5,8 @@ writes a new generation into the inbox for each deploy, and the poll re-signs th
 holds the URL for the next read, so the VM always has a valid URL and never a key.
 
 Inbox: {"generation": 2, "payload": "<GET url of payload-2.tar>", "results": "<PUT url of results-2.tar.gz>",
-"next": "<GET url of the inbox>", "stop": false}. Generation 0 is the boot: the VM uploads its boot results.
+"boot": "<PUT url of results-0.tar.gz>", "next": "<GET url of the inbox>", "stop": false}. Results 0 are the boot:
+the VM uploads them on its first read, whatever generation waits, and the run job starts its deploy wait only then.
 
 Standard library only: bootstrap.sh runs it with the VM's own python3, from the bundle.
 """
@@ -25,6 +26,11 @@ from pathlib import Path
 
 BASE = Path("/opt/preview")
 POLL_S = 5
+# The VM's own limits per deploy. Together they stay 2 minutes under the run job's wait (preview.WAIT_S), so the VM
+# always answers before the job gives up (FLA-5: 420 + 120 + 600 s did not fit into 15 minutes).
+ROLLOUT_S = 300
+FENCE_S = 120
+E2E_S = 300
 
 
 @dataclass
@@ -34,11 +40,19 @@ class Inbox:
     results: str
     next: str
     stop: bool = False
+    boot: str = ""
 
     @classmethod
     def parse(cls, data: bytes) -> Inbox:
         d = json.loads(data)
-        return cls(int(d["generation"]), d.get("payload") or "", d["results"], d["next"], bool(d.get("stop")))
+        return cls(
+            int(d["generation"]), d.get("payload") or "", d["results"], d["next"], bool(d.get("stop")),
+            d.get("boot") or "",
+        )  # fmt: skip
+
+    def boot_url(self) -> str:
+        """Where the boot results go. An inbox without `boot` (written before FLA-5's fix) uses generation 0's."""
+        return self.boot or (self.results if self.generation == 0 else "")
 
 
 class Agent:
@@ -65,11 +79,11 @@ class Agent:
         self.url = box.next
         if box.stop:
             return False
-        if box.generation == 0 and self.done < 0:
-            if self.boot_results:
-                self.put(box.results, self.boot_results)
+        if self.done < 0:
+            if self.boot_results and box.boot_url():
+                self.put(box.boot_url(), self.boot_results)
             self.done = 0
-        elif box.generation > self.done and box.generation > 0:
+        if box.generation > self.done:
             results = self.deploy(box.generation, box.payload)
             self.put(box.results, results)
             self.done = box.generation
@@ -84,14 +98,15 @@ class Agent:
         for _ in range(attempts):
             data = self.fetch(self.url)
             if data is not None:
-                self.put(Inbox.parse(data).results, self.boot_results)
+                box = Inbox.parse(data)
+                self.put(box.boot_url() or box.results, self.boot_results)
                 return True
             self.sleep(POLL_S)
         return False
 
 
 def _sh(cmd: str, check: bool = True) -> int:
-    print(f"+ {cmd}", flush=True)
+    print(f"+ {time.strftime('%H:%M:%S')} {cmd}", flush=True)
     return subprocess.run(cmd, shell=True, check=False).returncode  # noqa: S602 (fixed commands, our own paths)
 
 
@@ -154,24 +169,31 @@ def deploy_generation(
         return fail("namespace and fence")
     if sh(f"k3s kubectl apply -n preview -f {gen}/app.yaml"):
         return fail("apply app")
-    if sh(f"k3s kubectl -n preview rollout status deploy/{app} --timeout=420s"):
+    # Every Deployment of the app, then every Job (migrations, seeds): an app may have several of each.
+    if sh(f"k3s kubectl -n preview wait --for=condition=Available deploy --all --timeout={ROLLOUT_S}s"):
         return fail("app ready")
+    # `wait --all` fails with "no matching resources" when there is no Job (factory-preview #17, notes-api).
+    jobs_done = f"k3s kubectl -n preview wait --for=condition=Complete job --all --timeout={ROLLOUT_S}s"
+    if sh(f"if k3s kubectl -n preview get job -o name | grep -q .; then {jobs_done}; fi"):
+        return fail("app jobs")
     mark("app_ready")
 
     probes = " ".join(meta.get("probes", []))
     jobs = base / "jobs"
     fence = f"sed -e 's|__PROBES__|{probes}|' -e 's|__WORK__|{gen}|' {jobs}/fence-check.yaml"
     sh(f"{fence} | k3s kubectl apply -f -")
-    wait_job("fence-check", 120)
+    wait_job("fence-check", FENCE_S)
     fence_file = results / "fence.json"
     if fence_file.exists() and fence_file.stat().st_size:
         status["fence"] = json.loads(fence_file.read_text())
     mark("fence")
 
-    sh(f"sed -e 's|__APP__|{app}|' -e 's|__WORK__|{gen}|' {jobs}/e2e.yaml | k3s kubectl apply -f -")
-    status["e2e"] = {"exit_code": 0 if wait_job("e2e", 600) else 1}
+    url = meta.get("url") or f"http://{app}:8000"
+    sh(f"sed -e 's|__URL__|{url}|' -e 's|__WORK__|{gen}|' {jobs}/e2e.yaml | k3s kubectl apply -f -")
+    status["e2e"] = {"exit_code": 0 if wait_job("e2e", E2E_S) else 1}
     sh(f"k3s kubectl -n preview logs job/e2e > {results}/e2e/output.txt 2>&1", check=False)
-    sh(f"k3s kubectl -n preview logs deploy/{app} --all-containers > {results}/app.log 2>&1", check=False)
+    logs = "xargs -I{} k3s kubectl -n preview logs {} --all-containers --prefix"
+    sh(f"k3s kubectl -n preview get deploy -o name | {logs} > {results}/app.log 2>&1", check=False)
     mark("total")
     return status
 
@@ -187,7 +209,9 @@ def _fetch(url: str) -> bytes | None:
 
 def _put(url: str, path: str) -> None:
     data = Path(path).read_bytes()
-    req = urllib.request.Request(url, data=data, method="PUT")  # noqa: S310
+    # An empty Content-Type: urllib would send application/x-www-form-urlencoded, and a SigV2 presigned URL signs the
+    # Content-Type it was made with (none), so S3 answers 403 (FLA-5).
+    req = urllib.request.Request(url, data=data, method="PUT", headers={"Content-Type": ""})  # noqa: S310
     for attempt in range(5):
         try:
             urllib.request.urlopen(req, timeout=120).close()  # noqa: S310

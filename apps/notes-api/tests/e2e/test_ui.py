@@ -30,3 +30,12 @@ def test_empty_message_shows_then_hides_after_adding_a_note(page: Page):
     page.click("button[type=submit]")
     expect(page.locator("#notes li").first).to_be_visible()
     expect(page.locator("#empty")).to_be_hidden()
+
+
+def test_newest_note_is_first_in_the_list(page: Page):
+    page.goto(BASE_URL)
+    for title in ("First", "Second"):
+        page.fill("#title", title)
+        page.click("button[type=submit]")
+        expect(page.locator("#notes li", has_text=title)).to_have_count(1)
+    expect(page.locator("#notes li").first).to_contain_text("Second")

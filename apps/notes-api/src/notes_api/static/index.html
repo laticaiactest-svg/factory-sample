@@ -23,7 +23,7 @@
       const list = document.getElementById('notes');
       document.getElementById('empty').hidden = notes.length > 0;
       list.innerHTML = '';
-      for (const n of notes) {
+      for (const n of notes.slice().reverse()) {
         const li = document.createElement('li');
         li.textContent = `${n.title}: ${n.body}`;
         list.appendChild(li);

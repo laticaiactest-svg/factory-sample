@@ -237,8 +237,7 @@ def _spec(args, out: Path):
 
 
 def cmd_preview(args) -> int:
-    from factory import preview
-    from factory.preview_bundle import build_base, build_payload
+    from factory import preview, preview_app, preview_bundle
 
     previews = _previews()
     key = preview.vm_key(ticket=args.ticket or None, pr=int(args.pr) if args.pr else None)
@@ -256,12 +255,21 @@ def cmd_preview(args) -> int:
     try:
         if args.action in ("start", "up") and not previews.live(key):
             previews.ensure_room(key)  # before a 1.5 GB build that would be wasted
-            meta = build_base(_spec(args, out / "base.tar"))
-            vm = previews.start(key, str(out / "base.tar"), meta["base_images"])
+            spec = _spec(args, out / "base.tar")
+            base_key = preview_bundle.base_key(spec)
+            meta = previews.cached_base(base_key)
+            if meta is None:
+                meta = preview_bundle.build_base(spec)
+                previews.store_base(base_key, str(spec.out), meta)
+                print(f"built the base {base_key} and cached it", flush=True)
+            else:
+                print(f"the base {base_key} comes from the cache", flush=True)
+            size = preview_app.load(spec.repo, spec.app).instance_type
+            vm = previews.start(key, base_key, meta["base_images"], instance_type=size)
             print(f"preview VM {vm.instance_id} ({vm.ip}) for {key}, run {vm.run}")
         if args.action == "start":
             return 0
-        build_payload(_spec(args, out / "payload.tar"), previews.base_images(key))
+        preview_bundle.build_payload(_spec(args, out / "payload.tar"), previews.base_images(key))
         result = previews.deploy(key, str(out / "payload.tar"))
     except preview.PreviewError as e:
         result = preview.Result(False, {"status": "failed", "failed_step": str(e)})
