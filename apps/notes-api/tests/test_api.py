@@ -63,6 +63,13 @@ def test_filter_trims_spaces_around_title():
     assert titles == ["Buy milk"]
 
 
+def test_index_page_has_an_empty_message_element():
+    text = client().get("/").text
+    assert 'id="empty"' in text
+    assert "No notes yet." in text
+    assert "getElementById('empty').hidden = notes.length > 0" in text
+
+
 def test_api_lists_oldest_first():
     c = client()
     c.post("/api/notes", json={"title": "First"})

@@ -15,11 +15,13 @@
     <input id="body" name="body" placeholder="Text">
     <button type="submit">Add</button>
   </form>
+  <p id="empty" hidden>No notes yet.</p>
   <ul id="notes"></ul>
   <script>
     async function load() {
       const notes = await (await fetch('/api/notes')).json();
       const list = document.getElementById('notes');
+      document.getElementById('empty').hidden = notes.length > 0;
       list.innerHTML = '';
       for (const n of notes.slice().reverse()) {
         const li = document.createElement('li');
