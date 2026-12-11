@@ -84,3 +84,34 @@ def test_title_with_nul_byte_is_refused():
 def test_body_with_nul_byte_is_refused():
     response = client().post("/api/notes", json={"title": "ok", "body": "x\u0000"})
     assert response.status_code == 422
+
+
+def _warnings(caplog):
+    return [r for r in caplog.records if r.name == "notes_api" and r.levelname == "WARNING"]
+
+
+def test_rejected_note_logs_status_and_reason_without_content(caplog):
+    caplog.set_level("INFO")
+    response = client().post("/api/notes", json={"title": "x\x00secret-title", "body": "secret-body"})
+    assert response.status_code == 422
+    (record,) = _warnings(caplog)
+    assert record.status == 422
+    assert "NUL" in record.reason
+    assert "secret" not in caplog.text
+
+
+def test_empty_title_and_invalid_payload_each_log_one_warning(caplog):
+    caplog.set_level("INFO")
+    c = client()
+    c.post("/api/notes", json={"title": " ", "body": "secret-body"})
+    c.post("/api/notes", json={"body": "secret-body"})
+    records = _warnings(caplog)
+    assert [r.status for r in records] == [422, 422]
+    assert "title" in records[1].reason
+    assert "secret" not in caplog.text
+
+
+def test_normal_note_logs_no_warning(caplog):
+    caplog.set_level("INFO")
+    assert client().post("/api/notes", json={"title": "Fine"}).status_code == 200
+    assert _warnings(caplog) == []

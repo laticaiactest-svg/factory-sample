@@ -1,9 +1,12 @@
+import logging
 import os
 import time
 from pathlib import Path
 
 from common.text import slugify
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -11,6 +14,7 @@ from notes_api.files import MemoryFiles
 from notes_api.store import MemoryStore, from_env
 
 STATIC = Path(__file__).parent / "static"
+logger = logging.getLogger("notes_api")
 
 
 class NoteIn(BaseModel):
@@ -23,6 +27,23 @@ def create_app(store=None, files=None) -> FastAPI:
     store = store if store is not None else MemoryStore()
     files = files if files is not None else MemoryFiles()
     app = FastAPI(title="Notes")
+
+    def _log_rejection(request: Request, status: int, reason: str) -> None:
+        if request.method == "POST" and request.url.path == "/api/notes":
+            logger.warning("note rejected", extra={"status": status, "reason": reason})
+
+    @app.exception_handler(HTTPException)
+    async def _http_error(request: Request, exc: HTTPException):
+        if 400 <= exc.status_code < 500:
+            _log_rejection(request, exc.status_code, str(exc.detail))
+        return await http_exception_handler(request, exc)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        # Only field names and messages: the error's `input` would hold note text.
+        reason = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+        _log_rejection(request, 422, reason)
+        return await request_validation_exception_handler(request, exc)
 
     @app.get("/health")
     def health() -> JSONResponse:
