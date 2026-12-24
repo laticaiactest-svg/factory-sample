@@ -122,3 +122,24 @@ def test_normal_note_logs_no_warning(caplog):
     caplog.set_level("INFO")
     assert client().post("/api/notes", json={"title": "Fine"}).status_code == 200
     assert _warnings(caplog) == []
+
+
+def test_title_of_201_characters_is_refused_and_not_saved():
+    c = client()
+    response = c.post("/api/notes", json={"title": "a" * 201})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "title must not be longer than 200 characters"
+    assert c.get("/api/notes").json() == []
+
+
+def test_title_of_200_characters_is_saved():
+    c = client()
+    response = c.post("/api/notes", json={"title": "a" * 200})
+    assert response.status_code == 200
+    assert len(c.get("/api/notes").json()) == 1
+
+
+def test_title_length_is_counted_after_trimming_spaces():
+    c = client()
+    assert c.post("/api/notes", json={"title": "  " + "a" * 200 + "  "}).status_code == 200
+    assert c.post("/api/notes", json={"title": "  " + "a" * 201 + "  "}).status_code == 422
