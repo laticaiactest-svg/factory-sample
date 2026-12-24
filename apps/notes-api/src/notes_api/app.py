@@ -15,6 +15,7 @@ from notes_api.store import MemoryStore, from_env
 
 STATIC = Path(__file__).parent / "static"
 logger = logging.getLogger("notes_api")
+MAX_TITLE_LENGTH = 200
 
 
 class NoteIn(BaseModel):
@@ -69,6 +70,8 @@ def create_app(store=None, files=None) -> FastAPI:
         title = note.title.strip()
         if not title:
             raise HTTPException(status_code=422, detail="title must not be empty")
+        if len(title) > MAX_TITLE_LENGTH:
+            raise HTTPException(status_code=422, detail="title must not be longer than 200 characters")
         if "\x00" in title or "\x00" in note.body:
             raise HTTPException(status_code=422, detail="title and body must not contain NUL characters")
         return store.add(title, slugify(title), note.body)
