@@ -122,3 +122,27 @@ def test_normal_note_logs_no_warning(caplog):
     caplog.set_level("INFO")
     assert client().post("/api/notes", json={"title": "Fine"}).status_code == 200
     assert _warnings(caplog) == []
+
+
+def _notes_with_words(*word_counts):
+    c = client()
+    for i, n in enumerate(word_counts):
+        c.post("/api/notes", json={"title": f"Note {i}", "body": " ".join(["w"] * n)})
+    return c
+
+
+def test_count_long_counts_only_notes_with_more_than_37_body_words():
+    c = _notes_with_words(38, 37, 0, 100)
+    assert c.get("/api/notes/count", params={"long": "true"}).json() == {"count": 2}
+
+
+def test_count_long_ignores_title_length():
+    c = client()
+    c.post("/api/notes", json={"title": " ".join(["t"] * 50), "body": "short"})
+    assert c.get("/api/notes/count", params={"long": "true"}).json() == {"count": 0}
+
+
+def test_count_without_long_counts_all_notes():
+    c = _notes_with_words(38, 37, 0, 100)
+    assert c.get("/api/notes/count").json() == {"count": 4}
+    assert c.get("/api/notes/count", params={"long": "false"}).json() == {"count": 4}

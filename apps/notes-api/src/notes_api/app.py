@@ -15,6 +15,7 @@ from notes_api.store import MemoryStore, from_env
 
 STATIC = Path(__file__).parent / "static"
 logger = logging.getLogger("notes_api")
+LONG_NOTE_WORDS = 37  # a note is long when its body has more words than this
 
 
 class NoteIn(BaseModel):
@@ -61,7 +62,9 @@ def create_app(store=None, files=None) -> FastAPI:
         return store.list(None if title is None else title.strip())
 
     @app.get("/api/notes/count")
-    def count_notes() -> dict:
+    def count_notes(long: bool = False) -> dict:
+        if long:
+            return {"count": sum(1 for n in store.list() if len(n["body"].split()) > LONG_NOTE_WORDS)}
         return {"count": store.count()}
 
     @app.post("/api/notes")
