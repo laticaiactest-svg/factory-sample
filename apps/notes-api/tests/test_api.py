@@ -128,3 +128,7 @@ def test_page_heading_shows_note_count():
     text = client().get("/").text
     assert '<h1 id="heading">Notes (0)</h1>' in text
     assert "`Notes (${notes.length})`" in text
+
+
+def test_page_heading_font_size_is_37px():
+    assert "h1 { font-size: 37px; }" in client().get("/").text

@@ -62,3 +62,8 @@ def test_heading_shows_zero_for_no_notes(page: Page):
     page.route("**/api/notes", lambda route: route.fulfill(json=[]), times=1)
     page.goto(BASE_URL)
     expect(page.locator("h1")).to_have_text("Notes (0)")
+
+
+def test_heading_font_size_is_37px(page: Page):
+    page.goto(BASE_URL)
+    expect(page.locator("h1")).to_have_css("font-size", "37px")
