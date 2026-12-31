@@ -60,6 +60,10 @@ def create_app(store=None, files=None) -> FastAPI:
     def list_notes(title: str | None = None) -> list[dict]:
         return store.list(None if title is None else title.strip())
 
+    @app.get("/api/notes/titles")
+    def note_titles() -> dict:
+        return {"titles": [n["title"] for n in store.list(None)]}
+
     @app.get("/api/notes/count")
     def count_notes() -> dict:
         return {"count": store.count()}

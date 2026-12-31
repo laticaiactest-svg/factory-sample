@@ -128,3 +128,19 @@ def test_index_page_has_one_help_line_below_the_list():
     text = client().get("/").text
     assert text.count("Every note needs a title. The body is optional.") == 1
     assert text.index('id="notes"') < text.index("Every note needs a title. The body is optional.")
+
+
+def test_titles_follow_the_order_of_the_list():
+    c = client()
+    c.post("/api/notes", json={"title": "A"})
+    c.post("/api/notes", json={"title": "B"})
+    response = c.get("/api/notes/titles")
+    assert response.status_code == 200
+    assert response.json() == {"titles": [n["title"] for n in c.get("/api/notes").json()]}
+    assert sorted(response.json()["titles"]) == ["A", "B"]
+
+
+def test_titles_are_empty_without_notes():
+    response = client().get("/api/notes/titles")
+    assert response.status_code == 200
+    assert response.json() == {"titles": []}
