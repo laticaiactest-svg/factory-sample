@@ -44,6 +44,6 @@ def test_newest_note_is_first_in_the_list(page: Page):
 def test_help_line_is_shown_once_below_the_list(page: Page):
     page.goto(BASE_URL)
     help_line = page.locator("#help")
-    expect(help_line).to_have_text("Every note needs a title.")
-    expect(page.get_by_text("Every note needs a title.")).to_have_count(1)
+    expect(help_line).to_have_text("Every note needs a title. The body is optional.")
+    expect(page.get_by_text("Every note needs a title. The body is optional.")).to_have_count(1)
     assert help_line.bounding_box()["y"] > page.locator("#notes").bounding_box()["y"]
