@@ -41,6 +41,11 @@ def test_count_is_never_cached():
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_notes_list_has_no_cache_control_header():
+    response = client().get("/api/notes")
+    assert "Cache-Control" not in response.headers
+
+
 def _two_notes():
     c = client()
     c.post("/api/notes", json={"title": "Buy milk"})
