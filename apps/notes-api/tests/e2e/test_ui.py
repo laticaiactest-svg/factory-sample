@@ -67,3 +67,11 @@ def test_heading_shows_zero_for_no_notes(page: Page):
 def test_heading_font_size_is_37px(page: Page):
     page.goto(BASE_URL)
     expect(page.locator("h1")).to_have_css("font-size", "37px")
+
+
+def test_help_line_is_shown_once_below_the_list(page: Page):
+    page.goto(BASE_URL)
+    help_line = page.locator("#help")
+    expect(help_line).to_have_text("Every note needs a title. The body is optional.")
+    expect(page.get_by_text("Every note needs a title. The body is optional.")).to_have_count(1)
+    assert help_line.bounding_box()["y"] > page.locator("#notes").bounding_box()["y"]
