@@ -145,7 +145,6 @@ def test_latest_without_notes_is_404():
     assert response.json() == {"detail": "no notes"}
 
 
-# Stable: no clock, no randomness, no shared state (each test builds its own in-memory app).
 def test_latest_for_a_note_with_an_attachment_has_the_same_fields_as_the_list():
     c = client()
     c.post("/api/notes", json={"title": "A"})
