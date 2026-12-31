@@ -61,7 +61,8 @@ def create_app(store=None, files=None) -> FastAPI:
         return store.list(None if title is None else title.strip())
 
     @app.get("/api/notes/count")
-    def count_notes() -> dict:
+    def count_notes(response: Response) -> dict:
+        response.headers["Cache-Control"] = "no-store"
         return {"count": store.count()}
 
     @app.post("/api/notes")

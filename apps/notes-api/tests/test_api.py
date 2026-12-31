@@ -36,6 +36,11 @@ def test_count_returns_number_of_notes():
     assert c.get("/api/notes/count").json() == {"count": 2}
 
 
+def test_count_is_never_cached():
+    response = client().get("/api/notes/count")
+    assert response.headers["Cache-Control"] == "no-store"
+
+
 def _two_notes():
     c = client()
     c.post("/api/notes", json={"title": "Buy milk"})
