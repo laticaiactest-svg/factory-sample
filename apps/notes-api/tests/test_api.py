@@ -128,3 +128,29 @@ def test_index_page_has_one_help_line_below_the_list():
     text = client().get("/").text
     assert text.count("Every note needs a title. The body is optional.") == 1
     assert text.index('id="notes"') < text.index("Every note needs a title. The body is optional.")
+
+
+def test_latest_returns_the_newest_note():
+    c = client()
+    c.post("/api/notes", json={"title": "A"})
+    b = c.post("/api/notes", json={"title": "B"}).json()
+    response = c.get("/api/notes/latest")
+    assert response.status_code == 200
+    assert response.json() == b == c.get("/api/notes").json()[-1]
+
+
+def test_latest_without_notes_is_404():
+    response = client().get("/api/notes/latest")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "no notes"}
+
+
+def test_latest_for_a_note_with_an_attachment_has_the_same_fields_as_the_list():
+    c = client()
+    c.post("/api/notes", json={"title": "A"})
+    note_id = c.post("/api/notes", json={"title": "B"}).json()["id"]
+    c.put(f"/api/notes/{note_id}/attachment", content=b"data", headers={"content-type": "text/plain"})
+    latest = c.get("/api/notes/latest")
+    assert latest.status_code == 200
+    assert latest.json() == c.get("/api/notes").json()[-1]
+    assert latest.json()["id"] == note_id
