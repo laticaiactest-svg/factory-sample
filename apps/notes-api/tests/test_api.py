@@ -122,3 +122,9 @@ def test_normal_note_logs_no_warning(caplog):
     caplog.set_level("INFO")
     assert client().post("/api/notes", json={"title": "Fine"}).status_code == 200
     assert _warnings(caplog) == []
+
+
+def test_index_page_has_one_help_line_below_the_list():
+    text = client().get("/").text
+    assert text.count("Every note needs a title.") == 1
+    assert text.index('id="notes"') < text.index("Every note needs a title.")

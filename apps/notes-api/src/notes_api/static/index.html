@@ -17,6 +17,7 @@
   </form>
   <p id="empty" hidden>No notes yet.</p>
   <ul id="notes"></ul>
+  <p id="help">Every note needs a title.</p>
   <script>
     async function load() {
       const notes = await (await fetch('/api/notes')).json();
