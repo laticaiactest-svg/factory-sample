@@ -144,3 +144,10 @@ def test_titles_are_empty_without_notes():
     response = client().get("/api/notes/titles")
     assert response.status_code == 200
     assert response.json() == {"titles": []}
+
+
+def test_titles_keep_duplicate_titles():
+    c = client()
+    for title in ("Same", "Other", "Same"):
+        c.post("/api/notes", json={"title": title})
+    assert c.get("/api/notes/titles").json() == {"titles": ["Same", "Other", "Same"]}
