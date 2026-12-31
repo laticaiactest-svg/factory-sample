@@ -64,6 +64,13 @@ def create_app(store=None, files=None) -> FastAPI:
     def count_notes() -> dict:
         return {"count": store.count()}
 
+    @app.get("/api/notes/latest")
+    def latest_note() -> dict:
+        notes = store.list()
+        if not notes:
+            raise HTTPException(status_code=404, detail="no notes")
+        return notes[-1]
+
     @app.post("/api/notes")
     def create_note(note: NoteIn) -> dict:
         title = note.title.strip()
