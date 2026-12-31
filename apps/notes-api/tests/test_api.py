@@ -143,3 +143,9 @@ def test_title_length_is_counted_after_trimming_spaces():
     c = client()
     assert c.post("/api/notes", json={"title": "  " + "a" * 200 + "  "}).status_code == 200
     assert c.post("/api/notes", json={"title": "  " + "a" * 201 + "  "}).status_code == 422
+
+
+def test_index_page_has_one_help_line_below_the_list():
+    text = client().get("/").text
+    assert text.count("Every note needs a title. The body is optional.") == 1
+    assert text.index('id="notes"') < text.index("Every note needs a title. The body is optional.")
