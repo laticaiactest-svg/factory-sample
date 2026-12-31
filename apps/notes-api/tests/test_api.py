@@ -124,6 +124,16 @@ def test_normal_note_logs_no_warning(caplog):
     assert _warnings(caplog) == []
 
 
+def test_page_heading_shows_note_count():
+    text = client().get("/").text
+    assert '<h1 id="heading">Notes (0)</h1>' in text
+    assert "`Notes (${notes.length})`" in text
+
+
+def test_page_heading_font_size_is_37px():
+    assert "h1 { font-size: 37px; }" in client().get("/").text
+
+
 def test_index_page_has_one_help_line_below_the_list():
     text = client().get("/").text
     assert text.count("Every note needs a title. The body is optional.") == 1

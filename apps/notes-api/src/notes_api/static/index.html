@@ -5,11 +5,12 @@
   <title>Notes</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 37px; }
     li { margin: .4rem 0; }
   </style>
 </head>
 <body>
-  <h1>Notes</h1>
+  <h1 id="heading">Notes (0)</h1>
   <form id="new-note">
     <input id="title" name="title" placeholder="Title" required>
     <input id="body" name="body" placeholder="Text">
@@ -23,6 +24,7 @@
       const notes = await (await fetch('/api/notes')).json();
       const list = document.getElementById('notes');
       document.getElementById('empty').hidden = notes.length > 0;
+      document.getElementById('heading').textContent = `Notes (${notes.length})`;
       list.innerHTML = '';
       for (const n of notes.slice().reverse()) {
         const li = document.createElement('li');

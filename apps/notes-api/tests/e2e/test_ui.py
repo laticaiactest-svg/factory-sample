@@ -41,6 +41,34 @@ def test_newest_note_is_first_in_the_list(page: Page):
     expect(page.locator("#notes li").first).to_contain_text("Second")
 
 
+def test_heading_shows_count_and_updates_after_adding_a_note(page: Page):
+    page.route(
+        "**/api/notes",
+        lambda route: (
+            route.fulfill(json=[{"id": 1, "title": "a", "body": ""}, {"id": 2, "title": "b", "body": ""}])
+            if route.request.method == "GET"
+            else route.fallback()
+        ),
+        times=1,
+    )
+    page.goto(BASE_URL)
+    expect(page.locator("h1")).to_have_text("Notes (2)")
+    page.fill("#title", "Third")
+    page.click("button[type=submit]")
+    expect(page.locator("h1")).not_to_have_text("Notes (2)")
+
+
+def test_heading_shows_zero_for_no_notes(page: Page):
+    page.route("**/api/notes", lambda route: route.fulfill(json=[]), times=1)
+    page.goto(BASE_URL)
+    expect(page.locator("h1")).to_have_text("Notes (0)")
+
+
+def test_heading_font_size_is_37px(page: Page):
+    page.goto(BASE_URL)
+    expect(page.locator("h1")).to_have_css("font-size", "37px")
+
+
 def test_help_line_is_shown_once_below_the_list(page: Page):
     page.goto(BASE_URL)
     help_line = page.locator("#help")
